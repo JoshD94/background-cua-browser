@@ -3,6 +3,7 @@ const NATIVE_HOST_STATUS_KEY = "OPEN_BROWSER_USE_NATIVE_HOST_STATUS";
 const SESSION_STATE_KEY = "OPEN_BROWSER_USE_SESSION_STATE";
 const WEBMCP_ENABLED_KEY = "OPEN_BROWSER_USE_WEBMCP_ENABLED";
 const RECONNECT_ALARM_NAME = "open-browser-use-native-reconnect";
+const QUIET_FROZEN_AFTER_MS = 800;
 const HEARTBEAT_ALARM_NAME = "open-browser-use-heartbeat";
 const DEFAULT_CDP_TIMEOUT_MS = 10_000;
 const DEFAULT_WEBMCP_TIMEOUT_MS = 10_000;
@@ -1124,16 +1125,39 @@ class BrowserBackend {
     await this.requireSessionTab(params, "quietAction");
     const tabId = requireTabId(params, "quietAction");
     const action = requireNonEmptyString(params.action, "quietAction requires action");
-    const [injection] = await chrome.scripting.executeScript({
+    const running = chrome.scripting.executeScript({
       target: { tabId },
       world: "ISOLATED",
       func: quietDomAction,
       args: [action, params.selector ?? null, params.value ?? null, params.limit ?? 200, params.guard ?? null]
     });
+    const stalled = Symbol("stalled");
+    let injections = await Promise.race([running, new Promise((resolve) => setTimeout(() => resolve(stalled), QUIET_FROZEN_AFTER_MS))]);
+    if (injections === stalled) {
+      await this.wakeFrozenTab(tabId);
+      injections = await running;
+    }
+    const [injection] = injections;
     if (injection?.result && typeof injection.result === "object" && injection.result.error) {
       throw new Error(injection.result.error);
     }
     return injection?.result ?? null;
+  }
+
+  async wakeFrozenTab(tabId) {
+    const attachedHere = !this.attachedTabs.has(tabId);
+    if (attachedHere) {
+      try {
+        await chrome.debugger.attach({ tabId }, "1.3");
+      } catch (error) {
+        if (!String(error?.message ?? error).includes("Another debugger")) throw error;
+      }
+    }
+    try {
+      await chrome.debugger.sendCommand({ tabId }, "Page.setWebLifecycleState", { state: "active" });
+    } finally {
+      if (attachedHere) await chrome.debugger.detach({ tabId }).catch(() => {});
+    }
   }
 
   async setSessionActiveTab(sessionId, tabId) {
