@@ -1097,11 +1097,38 @@ class BrowserBackend {
     }
     session.tabOrigins[String(tabId)] = origin;
     await this.store.save();
+    // Keep agent groups collapsed so new agent tabs stay out of the user's way.
+    // Never collapse a group that holds the active tab: Chrome would switch the
+    // user's window to another tab.
+    const groupTabs = await chrome.tabs.query({ groupId }).catch(() => []);
+    const userIsViewingGroup = groupTabs.some((tab) => tab.active);
     await chrome.tabGroups.update(groupId, {
       title: session.title,
       color: "blue",
-      collapsed: false
+      collapsed: !userIsViewingGroup
     });
+  }
+
+  /**
+   * Quiet actions: run a fixed DOM primitive through chrome.scripting instead of
+   * chrome.debugger, so no "started debugging this browser" infobar appears.
+   * Cost: events are synthetic (isTrusted=false), no screenshots of background
+   * tabs, no CDP domains. Actions: snapshot, read, fill, click, select, check.
+   */
+  async quietAction(params) {
+    await this.requireSessionTab(params, "quietAction");
+    const tabId = requireTabId(params, "quietAction");
+    const action = requireNonEmptyString(params.action, "quietAction requires action");
+    const [injection] = await chrome.scripting.executeScript({
+      target: { tabId },
+      world: "ISOLATED",
+      func: quietDomAction,
+      args: [action, params.selector ?? null, params.value ?? null, params.limit ?? 200]
+    });
+    if (injection?.result && typeof injection.result === "object" && injection.result.error) {
+      throw new Error(injection.result.error);
+    }
+    return injection?.result ?? null;
   }
 
   async setSessionActiveTab(sessionId, tabId) {
@@ -1376,11 +1403,99 @@ function toUserTab(tab, groupTitles) {
     typeof tab.groupId === "number" && tab.groupId !== -1 ? groupTitles.get(tab.groupId) : undefined;
   return {
     id: tab.id,
+    active: tab.active === true,
+    ...(typeof tab.windowId === "number" ? { windowId: tab.windowId } : {}),
     ...(tab.title ? { title: tab.title } : {}),
     ...(tab.url ? { url: tab.url } : {}),
     ...(lastAccessed ? { lastOpened: lastAccessed } : {}),
     ...(groupTitle ? { tabGroup: groupTitle } : {})
   };
+}
+
+function quietDomAction(action, selector, value, limit) {
+  const describe = (el, index) => {
+    const rect = el.getBoundingClientRect();
+    const label =
+      el.getAttribute("aria-label") ||
+      (el.labels && el.labels[0] && el.labels[0].innerText) ||
+      el.getAttribute("placeholder") ||
+      el.innerText ||
+      el.value ||
+      "";
+    return {
+      index,
+      tag: el.tagName.toLowerCase(),
+      ...(el.id ? { id: el.id } : {}),
+      ...(el.name ? { name: el.name } : {}),
+      ...(el.type ? { type: el.type } : {}),
+      label: String(label).trim().slice(0, 120),
+      ...(typeof el.value === "string" && el.tagName !== "BUTTON" ? { value: el.value.slice(0, 200) } : {}),
+      ...(el.type === "checkbox" || el.type === "radio" ? { checked: el.checked } : {}),
+      ...(el.href ? { href: el.href } : {}),
+      visible: rect.width > 0 && rect.height > 0
+    };
+  };
+  const interactive = () =>
+    [...document.querySelectorAll(
+      "a[href],button,input,select,textarea,[contenteditable=''],[contenteditable='true'],[role=button],[role=link],[role=checkbox],[role=textbox]"
+    )].filter((el) => !el.disabled);
+  const find = () => {
+    if (typeof selector === "number") return interactive()[selector] ?? null;
+    if (typeof selector === "string" && /^#\d+$/.test(selector)) return interactive()[Number(selector.slice(1))] ?? null;
+    return typeof selector === "string" ? document.querySelector(selector) : null;
+  };
+  const fire = (el, type) => el.dispatchEvent(new Event(type, { bubbles: true }));
+  const setNativeValue = (el, text) => {
+    const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype
+      : el instanceof HTMLSelectElement ? HTMLSelectElement.prototype
+      : HTMLInputElement.prototype;
+    const setter = Object.getOwnPropertyDescriptor(proto, "value")?.set;
+    if (setter) setter.call(el, text); else el.value = text;
+  };
+  const page = { url: location.href, title: document.title, visibility: document.visibilityState, hasFocus: document.hasFocus() };
+  try {
+    if (action === "snapshot") {
+      return { ...page, elements: interactive().slice(0, limit).map(describe), text: document.body ? document.body.innerText.slice(0, 20000) : "" };
+    }
+    if (action === "read") {
+      const el = selector == null ? document.body : find();
+      if (!el) return { error: `No element for ${selector}` };
+      return { ...page, text: (el.innerText ?? el.textContent ?? "").slice(0, 50000), ...(typeof el.value === "string" ? { value: el.value } : {}) };
+    }
+    const el = find();
+    if (!el) return { error: `No element for ${selector}` };
+    if (action === "click") {
+      el.click();
+      return { ...page, clicked: describe(el, -1) };
+    }
+    if (action === "fill") {
+      if (el.isContentEditable) {
+        el.textContent = String(value ?? "");
+        el.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: String(value ?? "") }));
+      } else {
+        setNativeValue(el, String(value ?? ""));
+        fire(el, "input");
+        fire(el, "change");
+      }
+      return { ...page, filled: describe(el, -1) };
+    }
+    if (action === "select") {
+      const option = [...(el.options ?? [])].find((o) => o.value === value || o.text === value);
+      if (!option) return { error: `No option ${value}` };
+      setNativeValue(el, option.value);
+      fire(el, "input");
+      fire(el, "change");
+      return { ...page, selected: describe(el, -1) };
+    }
+    if (action === "check") {
+      const want = value !== false && value !== "false";
+      if (el.checked !== want) el.click();
+      return { ...page, checked: describe(el, -1) };
+    }
+    return { error: `Unknown quietAction ${action}` };
+  } catch (error) {
+    return { error: String(error && error.message ? error.message : error) };
+  }
 }
 
 function requireTabId(params, command) {
