@@ -323,6 +323,11 @@ class BrowserBackend {
     return "pong";
   }
 
+  reloadExtension() {
+    setTimeout(() => chrome.runtime.reload(), 100);
+    return { reloading: true };
+  }
+
   async getInfo() {
     let { extensionInstanceId } = await chrome.storage.local.get("extensionInstanceId");
     if (typeof extensionInstanceId !== "string") {
@@ -1123,7 +1128,7 @@ class BrowserBackend {
       target: { tabId },
       world: "ISOLATED",
       func: quietDomAction,
-      args: [action, params.selector ?? null, params.value ?? null, params.limit ?? 200]
+      args: [action, params.selector ?? null, params.value ?? null, params.limit ?? 200, params.guard ?? null]
     });
     if (injection?.result && typeof injection.result === "object" && injection.result.error) {
       throw new Error(injection.result.error);
@@ -1412,16 +1417,19 @@ function toUserTab(tab, groupTitles) {
   };
 }
 
-function quietDomAction(action, selector, value, limit) {
+function quietDomAction(action, selector, value, limit, guard) {
+  const masked = (el) => el instanceof HTMLInputElement && el.type === "password";
   const describe = (el, index) => {
     const rect = el.getBoundingClientRect();
+    const secret = masked(el);
     const label =
       el.getAttribute("aria-label") ||
       (el.labels && el.labels[0] && el.labels[0].innerText) ||
       el.getAttribute("placeholder") ||
       el.innerText ||
-      el.value ||
+      (secret ? "" : el.value) ||
       "";
+    const hasValue = typeof el.value === "string" && el.tagName !== "BUTTON";
     return {
       index,
       tag: el.tagName.toLowerCase(),
@@ -1429,10 +1437,12 @@ function quietDomAction(action, selector, value, limit) {
       ...(el.name ? { name: el.name } : {}),
       ...(el.type ? { type: el.type } : {}),
       label: String(label).trim().slice(0, 120),
-      ...(typeof el.value === "string" && el.tagName !== "BUTTON" ? { value: el.value.slice(0, 200) } : {}),
+      ...(hasValue && !secret ? { value: el.value.slice(0, 200) } : {}),
+      ...(hasValue && secret ? { filled: el.value.length > 0 } : {}),
       ...(el.type === "checkbox" || el.type === "radio" ? { checked: el.checked } : {}),
       ...(el.href ? { href: el.href } : {}),
-      visible: rect.width > 0 && rect.height > 0
+      visible: rect.width > 0 && rect.height > 0,
+      inViewport: rect.bottom > 0 && rect.right > 0 && rect.top < innerHeight && rect.left < innerWidth
     };
   };
   const interactive = () =>
@@ -1460,7 +1470,7 @@ function quietDomAction(action, selector, value, limit) {
     if (action === "read") {
       const el = selector == null ? document.body : find();
       if (!el) return { error: `No element for ${selector}` };
-      return { ...page, text: (el.innerText ?? el.textContent ?? "").slice(0, 50000), ...(typeof el.value === "string" ? { value: el.value } : {}) };
+      return { ...page, text: (el.innerText ?? el.textContent ?? "").slice(0, 50000), ...(typeof el.value === "string" && !masked(el) ? { value: el.value } : {}) };
     }
     const el = find();
     if (!el) return { error: `No element for ${selector}` };
@@ -1469,6 +1479,12 @@ function quietDomAction(action, selector, value, limit) {
       return { ...page, clicked: describe(el, -1) };
     }
     if (action === "fill") {
+      if (guard) {
+        if (guard.origin && location.origin !== guard.origin) return { error: "guard: the page origin changed" };
+        if (guard.masked === true && !masked(el)) return { error: "guard: the element is not a password field" };
+        if (guard.masked === false && masked(el)) return { error: "guard: the element is a password field" };
+        if (guard.tag && el.tagName.toLowerCase() !== guard.tag) return { error: "guard: the element changed" };
+      }
       if (el.isContentEditable) {
         el.textContent = String(value ?? "");
         el.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: String(value ?? "") }));
