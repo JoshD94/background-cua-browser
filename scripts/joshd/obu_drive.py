@@ -11,6 +11,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from agent_tabs import Tabs  # noqa: E402
 
 SOCK, URL, OUT = sys.argv[1], sys.argv[2], sys.argv[3]
+# headless tests force detach-after-each-step; live Brave auto-detects the silent switch
+SILENT = {"auto": None, "1": True, "0": False}[os.environ.get("OBU_TEST_SILENT", "0")]
 os.makedirs(OUT, exist_ok=True)
 STATE = "({result:document.getElementById('result').textContent, log:document.getElementById('log').textContent.trim().split('\\n'), visibility:document.visibilityState, hasFocus:document.hasFocus()})"
 
@@ -25,7 +27,7 @@ def timed(stats, name, fn, *a, **k):
 def agent(name, results):
     stats = {}
     try:
-        t = Tabs(f"bgtest-{name}", SOCK, silent=False)
+        t = Tabs(f"bgtest-{name}", SOCK, silent=SILENT)
         t.name(f"BG {name} - OBU")
         tab = timed(stats, "open", t.open)["id"]
         timed(stats, "navigate", t.navigate, tab, f"{URL}?agent={name}")
@@ -48,7 +50,7 @@ def agent(name, results):
 
 
 def main():
-    probe = Tabs("bgtest-probe", SOCK, silent=False)
+    probe = Tabs("bgtest-probe", SOCK, silent=SILENT)
     info = probe.call("getInfo")
     before = probe.user_tabs()
     results = {}
@@ -62,7 +64,7 @@ def main():
 
     quiet = {}
     if "tab" in results.get("A", {}):
-        q = Tabs("bgtest-A", SOCK, silent=False)
+        q = Tabs("bgtest-A", SOCK, silent=SILENT)
         tab = results["A"]["tab"]
         stats = {}
         timed(stats, "quiet_fill", q.fill, tab, "#notes", "filled without debugger")
@@ -80,7 +82,7 @@ def main():
                       "agents": results, "parallel_seconds": parallel, "quiet_path": quiet}, indent=2))
     for n in ("A", "B"):
         try:
-            Tabs(f"bgtest-{n}", SOCK).finalize()
+            Tabs(f"bgtest-{n}", SOCK, silent=SILENT).finalize()
         except Exception:
             pass
 

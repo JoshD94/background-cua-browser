@@ -372,6 +372,22 @@ func installNativeManifestForBrowser(extensionID string, binaryPath string, outp
 	if err := os.WriteFile(path, append(payload, '\n'), 0o600); err != nil {
 		return "", err
 	}
+	if outputPath == "" && runtime.GOOS == "darwin" {
+		// Brave 1.100 on macOS looks up user-level native hosts in Google
+		// Chrome's NativeMessagingHosts folder, not in its own (verified with
+		// --enable-logging: "Can't find manifest" until the file is there).
+		if root, err := browserRootForInstallSelector(browserSelector); err == nil && root.BrowserID == "brave" {
+			if chromeRoot, err := browserRootForInstallSelector("chrome"); err == nil {
+				extra := filepath.Join(chromeRoot.Root, "NativeMessagingHosts", filepath.Base(path))
+				if err := os.MkdirAll(filepath.Dir(extra), 0o700); err != nil {
+					return "", err
+				}
+				if err := os.WriteFile(extra, append(payload, '\n'), 0o644); err != nil {
+					return "", err
+				}
+			}
+		}
+	}
 	if outputPath == "" && runtime.GOOS == "windows" {
 		key := `HKCU\Software\Google\Chrome\NativeMessagingHosts\` + host.NativeHostName
 		if err := regAddDefaultString(key, path); err != nil {

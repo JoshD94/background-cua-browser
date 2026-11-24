@@ -50,7 +50,58 @@ type Relay struct {
 type clientConn struct {
 	id   int64
 	conn net.Conn
-	mu   sync.Mutex
+
+	// Outbound frames go through a queue drained by one writer goroutine, so a
+	// client that stops reading can never block the extension read loop (and
+	// with it every other client). Notifications are dropped for a full queue;
+	// responses wait up to responseQueueTimeout, then the client is closed.
+	out       chan []byte
+	done      chan struct{}
+	closeOnce sync.Once
+	dropped   atomic.Int64
+}
+
+const (
+	clientQueueSize      = 1024
+	responseQueueTimeout = 5 * time.Second
+)
+
+func newClientConn(id int64, conn net.Conn) *clientConn {
+	c := &clientConn{id: id, conn: conn, out: make(chan []byte, clientQueueSize), done: make(chan struct{})}
+	go c.writeLoop()
+	return c
+}
+
+func (c *clientConn) writeLoop() {
+	for {
+		select {
+		case payload := <-c.out:
+			if err := wire.WriteFrame(c.conn, payload); err != nil {
+				c.close()
+				return
+			}
+		case <-c.done:
+			return
+		}
+	}
+}
+
+func (c *clientConn) close() {
+	c.closeOnce.Do(func() {
+		close(c.done)
+		_ = c.conn.Close()
+	})
+}
+
+// notify queues a notification without ever blocking; it is dropped when the
+// client is not keeping up.
+func (c *clientConn) notify(payload []byte) {
+	select {
+	case c.out <- payload:
+	case <-c.done:
+	default:
+		c.dropped.Add(1)
+	}
 }
 
 type pendingRequest struct {
@@ -137,7 +188,7 @@ func (r *Relay) acceptLoop(ctx context.Context) error {
 			return err
 		}
 		id := r.nextID.Add(1)
-		client := &clientConn{id: id, conn: conn}
+		client := newClientConn(id, conn)
 		r.mu.Lock()
 		r.clients[id] = client
 		r.mu.Unlock()
@@ -147,7 +198,7 @@ func (r *Relay) acceptLoop(ctx context.Context) error {
 
 func (r *Relay) readClientLoop(client *clientConn) {
 	defer func() {
-		_ = client.conn.Close()
+		client.close()
 		r.mu.Lock()
 		delete(r.clients, client.id)
 		for requestID, pending := range r.pending {
@@ -265,7 +316,7 @@ func (r *Relay) broadcast(payload []byte) {
 	}
 	r.mu.Unlock()
 	for _, client := range clients {
-		_ = client.write(payload)
+		client.notify(payload)
 	}
 }
 
@@ -279,7 +330,7 @@ func (r *Relay) closeClients() {
 	r.pending = make(map[string]pendingRequest)
 	r.mu.Unlock()
 	for _, client := range clients {
-		_ = client.conn.Close()
+		client.close()
 	}
 }
 
@@ -291,10 +342,28 @@ func (c *clientConn) writeJSON(value any) error {
 	return c.write(payload)
 }
 
+// write queues a response frame. It waits for queue space, but never longer
+// than responseQueueTimeout: a client that stops reading is closed instead of
+// stalling the relay.
 func (c *clientConn) write(payload []byte) error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return wire.WriteFrame(c.conn, payload)
+	select {
+	case c.out <- payload:
+		return nil
+	case <-c.done:
+		return net.ErrClosed
+	default:
+	}
+	timer := time.NewTimer(responseQueueTimeout)
+	defer timer.Stop()
+	select {
+	case c.out <- payload:
+		return nil
+	case <-c.done:
+		return net.ErrClosed
+	case <-timer.C:
+		c.close()
+		return fmt.Errorf("client %d is not reading; closed", c.id)
+	}
 }
 
 func socketDir(configured string) string {

@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -287,4 +288,83 @@ func shortSocketDir(t *testing.T) string {
 		_ = os.RemoveAll(dir)
 	})
 	return dir
+}
+
+// A client that never reads must not stall notifications or responses for
+// other clients (screencast frames used to freeze every agent).
+func TestRelaySlowClientDoesNotBlockOthers(t *testing.T) {
+	hostToExtensionReader, hostToExtensionWriter := net.Pipe()
+	defer hostToExtensionReader.Close()
+	defer hostToExtensionWriter.Close()
+	extensionToHostReader, extensionToHostWriter := net.Pipe()
+	defer extensionToHostReader.Close()
+	defer extensionToHostWriter.Close()
+
+	socketDir := shortSocketDir(t)
+	socketPath := filepath.Join(socketDir, "obu.sock")
+	relay := NewRelay(Config{SocketDir: socketDir, SocketPath: socketPath}, extensionToHostReader, hostToExtensionWriter)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() { _ = relay.Serve(ctx) }()
+	waitForSocket(t, socketPath)
+
+	idle, err := net.Dial("unix", socketPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer idle.Close()
+	active, err := net.Dial("unix", socketPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer active.Close()
+	time.Sleep(50 * time.Millisecond)
+
+	// Flood notifications (about 64 MB) that the idle client never reads.
+	frame := strings.Repeat("x", 64*1024)
+	var extensionWrite sync.Mutex
+	go func() {
+		for i := 0; i < 1024; i++ {
+			extensionWrite.Lock()
+			err := wire.WriteJSON(extensionToHostWriter, map[string]any{"jsonrpc": "2.0", "method": "onCDPEvent", "params": map[string]any{"data": frame}})
+			extensionWrite.Unlock()
+			if err != nil {
+				return
+			}
+		}
+	}()
+	// Let the flood fill the idle client's socket buffer first.
+	time.Sleep(500 * time.Millisecond)
+	if err := wire.WriteJSON(active, map[string]any{"jsonrpc": "2.0", "id": 1, "method": "ping"}); err != nil {
+		t.Fatal(err)
+	}
+	forwardedCh := make(chan string, 1)
+	go func() {
+		var forwarded map[string]any
+		if err := wire.ReadJSON(hostToExtensionReader, &forwarded); err == nil {
+			forwardedCh <- forwarded["id"].(string)
+		}
+	}()
+	var hostID string
+	select {
+	case hostID = <-forwardedCh:
+	case <-time.After(5 * time.Second):
+		t.Fatal("request was not forwarded while another client was idle")
+	}
+	go func() {
+		extensionWrite.Lock()
+		defer extensionWrite.Unlock()
+		_ = wire.WriteJSON(extensionToHostWriter, map[string]any{"jsonrpc": "2.0", "id": hostID, "result": "pong"})
+	}()
+	deadline := time.Now().Add(5 * time.Second)
+	_ = active.SetReadDeadline(deadline)
+	for {
+		var msg map[string]any
+		if err := wire.ReadJSON(active, &msg); err != nil {
+			t.Fatalf("active client did not get its response: %v", err)
+		}
+		if id, ok := msg["id"].(float64); ok && id == 1 {
+			return
+		}
+	}
 }

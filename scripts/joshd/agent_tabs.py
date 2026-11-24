@@ -102,19 +102,19 @@ class Tabs:
         size = struct.unpack("<I", self._read(4))[0]
         return json.loads(self._read(size))
 
-    def call(self, method, **params):
+    def call(self, _method, **params):
         self.next_id += 1
         rid = self.next_id
         params.setdefault("session_id", self.session)
         params.setdefault("turn_id", self.turn)
-        payload = json.dumps({"jsonrpc": "2.0", "id": rid, "method": method, "params": params}).encode()
+        payload = json.dumps({"jsonrpc": "2.0", "id": rid, "method": _method, "params": params}).encode()
         self.sock.sendall(struct.pack("<I", len(payload)) + payload)
         while True:
             msg = self._read_message()
             if msg.get("id") == rid:
                 if "error" in msg:
                     err = msg["error"]
-                    raise ObuError(err.get("message") if isinstance(err, dict) else str(err))
+                    raise ObuError(f"{_method}: " + (err.get("message") if isinstance(err, dict) else str(err)))
                 return msg.get("result")
             if msg.get("method"):
                 self.events.append(msg)
@@ -312,18 +312,17 @@ class Tabs:
                 pass
             self.release(tab_id)
         written = len(os.listdir(frames_dir))
-        ffmpeg = shutil.which("ffmpeg") or next(iter(sorted(glob.glob(os.path.expanduser(
-            "~/Library/Caches/ms-playwright/ffmpeg-*/ffmpeg-mac*")))), None)
+        ffmpeg = shutil.which("ffmpeg") or next(
+            (p for p in ("/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg") if os.path.exists(p)), None)
         if written and ffmpeg and path.endswith(".mp4"):
-            cmd = [ffmpeg, "-y", "-loglevel", "error", "-framerate", str(fps), "-i", os.path.join(frames_dir, "%05d.jpg")]
-            if "ms-playwright" in ffmpeg:  # playwright's ffmpeg only has vp8
-                path = path[:-4] + ".webm"
-                cmd += ["-c:v", "libvpx", "-b:v", "2M", path]
-            else:
-                cmd += ["-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2", "-pix_fmt", "yuv420p", path]
-            subprocess.run(cmd, check=True)
-            shutil.rmtree(frames_dir)
-            return {"path": path, "frames_received": len(frames), "frames_written": written}
+            cmd = [ffmpeg, "-y", "-loglevel", "error", "-framerate", str(fps), "-i", os.path.join(frames_dir, "%05d.jpg"),
+                   "-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2", "-c:v", "libx264", "-pix_fmt", "yuv420p", path]
+            done = subprocess.run(cmd, capture_output=True, text=True)
+            if done.returncode == 0:
+                shutil.rmtree(frames_dir)
+                return {"path": path, "frames_received": len(frames), "frames_written": written}
+            return {"frames_dir": frames_dir, "frames_received": len(frames), "frames_written": written,
+                    "ffmpeg_error": done.stderr[-500:]}
         return {"frames_dir": frames_dir, "frames_received": len(frames), "frames_written": written}
 
 
@@ -347,7 +346,7 @@ def main(argv=None):
     ap.add_argument("--limit", type=int, default=200)
     ap.add_argument("--keep", action="append")
     ap.add_argument("--title")
-    a = ap.parse_args(argv)
+    a = ap.parse_intermixed_args(argv)
     c, x = a.command, a.args
     try:
         t = Tabs(a.session, a.socket)
