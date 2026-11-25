@@ -42,6 +42,8 @@ try { vm.runInContext(source, context); } catch {}
 assert.equal(typeof context.quietDomAction, "function");
 
 const snap = context.quietDomAction("snapshot", null, null, 50);
+assert.equal(context.quietDomAction("snapshot", null, null, 50, null, 0).text, "");
+assert.equal(snap.text, "Sign in");
 const text = JSON.stringify(snap);
 assert.ok(!text.includes("hunter2-secret"), "snapshot leaks a password value");
 assert.ok(!text.includes("only-value-label"), "snapshot leaks a password value through the label fallback");

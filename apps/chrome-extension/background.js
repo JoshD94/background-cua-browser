@@ -1064,7 +1064,7 @@ class BrowserBackend {
       target: { tabId },
       world: "ISOLATED",
       func: quietDomAction,
-      args: [action, params.selector ?? null, params.value ?? null, params.limit ?? 200, params.guard ?? null]
+      args: [action, params.selector ?? null, params.value ?? null, params.limit ?? 200, params.guard ?? null, params.textLimit ?? 20000]
     });
     const stalled = Symbol("stalled");
     let injections = await Promise.race([running, new Promise((resolve) => setTimeout(() => resolve(stalled), QUIET_FROZEN_AFTER_MS))]);
@@ -1341,7 +1341,7 @@ function toUserTab(tab, groupTitles) {
   };
 }
 
-function quietDomAction(action, selector, value, limit, guard) {
+function quietDomAction(action, selector, value, limit, guard, textLimit = 20000) {
   const masked = (el) => el instanceof HTMLInputElement && el.type === "password";
   const describe = (el, index) => {
     const rect = el.getBoundingClientRect();
@@ -1390,7 +1390,7 @@ function quietDomAction(action, selector, value, limit, guard) {
   const page = { url: location.href, title: document.title, visibility: document.visibilityState, hasFocus: document.hasFocus(), readyState: document.readyState };
   try {
     if (action === "snapshot") {
-      return { ...page, elements: interactive().slice(0, limit).map(describe), text: document.body ? document.body.innerText.slice(0, 20000) : "" };
+      return { ...page, elements: interactive().slice(0, limit).map(describe), text: document.body && textLimit > 0 ? document.body.innerText.slice(0, textLimit) : "" };
     }
     if (action === "read") {
       const el = selector == null ? document.body : find();
