@@ -13,4 +13,4 @@ scp -q "$repo/dist/mac/open-browser-use" mac:.local/share/open-browser-use/bin/o
 ssh -o BatchMode=yes mac 'mv ~/.local/share/open-browser-use/bin/open-browser-use.new ~/.local/share/open-browser-use/bin/open-browser-use'
 rsync -a --delete --exclude '*.test.mjs' --exclude fixtures "$repo/apps/chrome-extension/" "mac:Library/Application Support/OpenBrowserUse/extension/"
 ssh -o BatchMode=yes mac "python3 -I -c 'import json,sys; p=sys.argv[1]; m=json.load(open(p)); m[\"key\"]=sys.argv[2]; json.dump(m,open(p,\"w\"),indent=2)' \"\$HOME/Library/Application Support/OpenBrowserUse/extension/manifest.json\" '$KEY'"
-ssh -o BatchMode=yes mac '~/.local/share/open-browser-use/bin/open-browser-use install-manifest --browser brave --extension-id pnbmoicbkopffjjgfgfglopechaiemkp --path ~/.local/share/open-browser-use/bin/open-browser-use'
+ssh -o BatchMode=yes mac '~/.local/share/open-browser-use/bin/open-browser-use install-manifest --extension-id pnbmoicbkopffjjgfgfglopechaiemkp --path ~/.local/share/open-browser-use/bin/open-browser-use'
