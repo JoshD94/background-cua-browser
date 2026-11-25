@@ -1,20 +1,14 @@
 #!/usr/bin/env bash
 # Run on the remote host. Installs everything on the Mac without touching any browser window:
-# native host + Brave registration (Brave 1.100 reads Chrome's NativeMessagingHosts folder), keyed extension folder, agent-tabs CLI/SDK,
-# brave-agent launcher and "Brave Agent.app". The cua MCP server (background-cua) is the agent interface.
+# native host + Brave registration, keyed extension folder, brave-agent launcher and "Brave Agent.app".
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 "$here/stage-mac.sh"
-scp -q "$here/agent_tabs.py" "$here/agent_tabs_mcp.py" mac:.local/share/open-browser-use/
 scp -q "$here/brave-agent" mac:.local/bin/brave-agent
 ssh -o BatchMode=yes mac 'bash -s' <<'MAC'
 set -euo pipefail
-chmod +x ~/.local/bin/brave-agent ~/.local/share/open-browser-use/agent_tabs.py
-cat > ~/.local/bin/agent-tabs <<'SH'
-#!/bin/sh
-exec /usr/bin/python3 -I "$HOME/.local/share/open-browser-use/agent_tabs.py" "$@"
-SH
-chmod +x ~/.local/bin/agent-tabs
+chmod +x ~/.local/bin/brave-agent
+rm -f ~/.local/bin/agent-tabs ~/.local/share/open-browser-use/agent_tabs.py ~/.local/share/open-browser-use/agent_tabs_mcp.py
 app="$HOME/Applications/Brave Agent.app"
 mkdir -p "$HOME/Applications"
 rm -rf "$app"

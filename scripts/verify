@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+set -euo pipefail
+root="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$root"
+GO="${GO:-$(command -v go || echo "$HOME/.local/go-toolchain/go/bin/go")}"
+export GOTOOLCHAIN=local
+unformatted="$("$(dirname "$GO")/gofmt" -l cmd internal)"
+[ -z "$unformatted" ] || { echo "gofmt: $unformatted" >&2; exit 1; }
+"$GO" vet ./...
+"$GO" test ./...
+for f in apps/chrome-extension/*.js apps/chrome-extension/*.mjs; do node --check "$f"; done
+for f in scripts/joshd/*.sh scripts/verify; do bash -n "$f"; done
+zsh -n scripts/joshd/brave-agent 2>/dev/null || true
+if git grep -nI '[[:space:]]$' -- apps cmd internal scripts >/dev/null; then git grep -nI '[[:space:]]$' -- apps cmd internal scripts >&2; exit 1; fi
+for t in apps/chrome-extension/*.test.mjs; do node --test "$t" >/dev/null || { node --test "$t"; exit 1; }; done
+echo "verify ok"

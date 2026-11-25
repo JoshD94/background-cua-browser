@@ -1,38 +1,37 @@
-# open-browser-use
+# background-cua-browser
 
-这个仓库是一个面向 Agent 协作开发的基础模板。
+Private fork of Open Browser Use: the Brave extension and native messaging host behind the tab half of `cua`
+(background-cua repo). Only Joshua's agents use it; no store releases, packages or upstream PRs. Keep it private.
 
-`AGENTS.md` 故意保持简短，只负责做导航，不负责塞满所有规则。仓库内的 `docs/` 才是本地知识的正式来源。
+## Layout
 
-如果一次代码或流程变更会让某份文档过期，就在同一轮任务里顺手把它改掉。
+- `apps/chrome-extension/`: MV3 extension. `background.js` speaks JSON-RPC to the native host and serves the
+  methods cua calls: getInfo, getTabs, getUserTabs, createTab, navigate, tabStatus, quietAction (snapshot, read,
+  fill, click, select, check through `chrome.scripting`, no debugger bar), claimUserTab, finalizeTabs, attach,
+  detach, executeCdp, turnEnded, reloadExtension. Agent tabs live in collapsed "Task - OBU" groups.
+- `cmd/open-browser-use/`: the native host binary: Brave launches it with the extension origin; `host` runs the
+  same relay by hand; `install-manifest` writes the Brave and Chrome NativeMessagingHosts manifests (Brave on
+  macOS reads Chrome's folder).
+- `internal/host`: socket relay (`/tmp/open-browser-use/*.sock`, `active.json`); `internal/wire`: framing.
+- `scripts/joshd/`: `stage-mac.sh` (build host for darwin/arm64, rsync the keyed extension, register the host),
+  `install-mac.sh` (stage + brave-agent + "Brave Agent.app" + login item), `brave-agent` (relaunches Brave with
+  `--load-extension` and `--silent-debugger-extension-api`).
 
-## 每轮开始先读
+## Verify
 
-- `docs/REPO_COLLAB_GUIDE.md`：仓库级协作、提交、文档同步与测试约定。
-- `docs/ARCHITECTURE.md`：仓库整体结构和预期边界。
-- `docs/design-docs/core-beliefs.md`：Agent-first 的工作原则和这个模板的设计出发点。
+`scripts/verify`: gofmt, go vet, go test, `node --check`, `bash -n`, whitespace, extension tests. Go lives at
+`~/.local/go-toolchain/go/bin` on Yoga.
 
-## 代码改完前要读
+## Install (from Yoga)
 
-- `docs/HISTORY_GUIDE.md`：什么时候记 history、怎么命名、怎么脱敏。
-- `docs/QUALITY_SCORE.md`：当前质量分层和主要短板。
+- Extension only: rsync `apps/chrome-extension/` to the Mac's `~/Library/Application Support/OpenBrowserUse/extension/`
+  (excluding tests), set the manifest `key` (see `stage-mac.sh`), then call `reloadExtension` over the host socket.
+  Never reload through the Brave UI.
+- Host and extension: `scripts/joshd/stage-mac.sh`.
 
-## 按任务需要选读
+## Landmines
 
-- `docs/PLANS_GUIDE.md`：什么时候要写 execution plan，怎么维护。
-- `docs/PRODUCT_SENSE.md`：产品价值、取舍方式和优先级判断。
-- `docs/RELIABILITY.md`：运行稳定性、观测性和上线前的基本要求。
-- `docs/SECURITY.md`：认证、数据处理、外部集成等安全默认约束。
-- `docs/SUPPLY_CHAIN_SECURITY.md`：依赖、SBOM、制品 provenance 和仓库级供应链安全默认做法。
-- `docs/CICD.md`：仓库的 CI/CD 骨架以及后续如何接入真实项目。
-- `docs/FRONTEND.md`：如果仓库包含前端界面，这里记录对应规范。
-- `CONTRIBUTING.md`：提 PR 前后的默认检查项和协作要求。
-- `docs/releases/README.md`：如何维护面向用户的发布记录。
-- `docs/references/README.md`：沉淀到仓库里的外部参考资料。
-
-## 工作规则
-
-- 优先选择小而清晰、对仓库和 Agent 都友好的抽象。
-- prompt、规则、架构约束尽量都版本化落在仓库里。
-- 复杂任务不要只靠聊天上下文，应该落 execution plan。
-- 完成的代码变更要记到 `docs/histories/`。
+- The manifest `key` pins the extension id `pnbmoicbkopffjjgfgfglopechaiemkp`; without it the native host refuses it.
+- Brave must run with `--silent-debugger-extension-api` (brave-agent), or CDP calls show the debugging bar.
+- Never act on the user's visible tab; quiet actions only in agent tabs. Code has no comments except the two
+  that explain why agent groups stay collapsed and why tabs are detached at turn end.
