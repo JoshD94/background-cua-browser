@@ -51,10 +51,6 @@ type clientConn struct {
 	id   int64
 	conn net.Conn
 
-	// Outbound frames go through a queue drained by one writer goroutine, so a
-	// client that stops reading can never block the extension read loop (and
-	// with it every other client). Notifications are dropped for a full queue;
-	// responses wait up to responseQueueTimeout, then the client is closed.
 	out       chan []byte
 	done      chan struct{}
 	closeOnce sync.Once
@@ -93,8 +89,6 @@ func (c *clientConn) close() {
 	})
 }
 
-// notify queues a notification without ever blocking; it is dropped when the
-// client is not keeping up.
 func (c *clientConn) notify(payload []byte) {
 	select {
 	case c.out <- payload:
@@ -342,9 +336,6 @@ func (c *clientConn) writeJSON(value any) error {
 	return c.write(payload)
 }
 
-// write queues a response frame. It waits for queue space, but never longer
-// than responseQueueTimeout: a client that stops reading is closed instead of
-// stalling the relay.
 func (c *clientConn) write(payload []byte) error {
 	select {
 	case c.out <- payload:

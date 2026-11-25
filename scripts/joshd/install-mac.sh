@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
-# Run on the remote host. Installs everything on the Mac without touching any browser window:
-# native host + Brave registration, keyed extension folder, brave-agent launcher and "Brave Agent.app".
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 "$here/stage-mac.sh"
@@ -15,7 +13,6 @@ rm -rf "$app"
 osacompile -o "$app" -e 'do shell script "$HOME/.local/bin/brave-agent open > /dev/null 2>&1 &"'
 cp "/Applications/Brave Browser.app/Contents/Resources/app.icns" "$app/Contents/Resources/applet.icns" 2>/dev/null || true
 /usr/libexec/PlistBuddy -c "Set :CFBundleName Brave Agent" "$app/Contents/Info.plist" 2>/dev/null || true
-# Login item: start Brave in agent mode at login if it is not already running (never quits it).
 plist="$HOME/Library/LaunchAgents/org.open-browser-use.brave-agent.plist"
 cat > "$plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -27,7 +24,6 @@ cat > "$plist" <<PLIST
   <key>LimitLoadToSessionType</key><string>Aqua</string>
 </dict></plist>
 PLIST
-# Register for the next login only (bootstrap would run it now; Brave is already running, so it would be a no-op anyway).
 launchctl bootout "gui/$(id -u)/org.open-browser-use.brave-agent" 2>/dev/null || true
 launchctl bootstrap "gui/$(id -u)" "$plist" 2>/dev/null || true
 MAC

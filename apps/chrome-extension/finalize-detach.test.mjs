@@ -1,13 +1,3 @@
-// Node test for finalizeTabs debugger detach (the "调试横幅 stays up" fix).
-// Run: node apps/chrome-extension/finalize-detach.test.mjs
-//
-// Loads background.js into a sandbox with stubbed chrome.* APIs, then exercises
-// BrowserBackend.finalizeTabs against a session that has the debugger attached
-// to its tabs. Verifies that finalize detaches EVERY kept disposition —
-// including handoff tabs that stay open — so Chrome's "started debugging this
-// browser" banner clears once the turn ends. A handoff tab must stay open and
-// grouped; only its debugger attachment is dropped.
-
 import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
@@ -21,9 +11,9 @@ function createChromeFake() {
   const state = {
     nextTabId: 1000,
     nextGroupId: 100,
-    tabs: new Map(), // id -> { id, windowId, groupId }
-    groups: new Map(), // id -> { id, windowId, title }
-    attached: new Set(), // tabIds currently attached via chrome.debugger
+    tabs: new Map(),
+    groups: new Map(),
+    attached: new Set(),
     storage: {}
   };
 
@@ -66,7 +56,6 @@ function createChromeFake() {
         const ids = Array.isArray(tabIds) ? tabIds : [tabIds];
         for (const id of ids) {
           state.tabs.delete(id);
-          // Chrome auto-detaches the debugger when a tab closes.
           state.attached.delete(id);
         }
         disposeEmptyGroups();
@@ -177,8 +166,6 @@ async function loadBackground(bgSource, chromeFake) {
   return { BrowserBackend: context.BrowserBackend };
 }
 
-// Wire a session group directly into the backend's store so finalizeTabs sees
-// it as an active session with the given tab origins and attached debuggers.
 async function seedSession(backend, chrome, { sessionId, groupId, tabOrigins, activeTabId, attached }) {
   const sessionState = await backend.store.getSession(sessionId);
   sessionState.chromeGroupId = groupId;
@@ -187,14 +174,13 @@ async function seedSession(backend, chrome, { sessionId, groupId, tabOrigins, ac
   await backend.store.save();
   for (const tabId of attached) {
     backend.attachedTabs.add(tabId);
-    chrome.debugger.attach({ tabId }); // mark attached in the fake too
+    chrome.debugger.attach({ tabId });
   }
 }
 
 async function run() {
   const bgSource = await readFile(BG_PATH, "utf8");
 
-  // === Test 1: handoff tab stays open + grouped, but debugger detaches ===
   {
     const { chrome, state, helpers } = createChromeFake();
     const { BrowserBackend } = await loadBackground(bgSource, chrome);
@@ -228,7 +214,6 @@ async function run() {
     console.log("test 1 ok: handoff tab detached but kept open and grouped");
   }
 
-  // === Test 2: keep=[] closes agent tab, detaches, and ends the session ===
   {
     const { chrome, state, helpers } = createChromeFake();
     const { BrowserBackend } = await loadBackground(bgSource, chrome);

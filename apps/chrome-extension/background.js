@@ -373,11 +373,7 @@ class BrowserBackend {
         userTabsToRelease.push(tab.id);
       }
     }
-    // Detach every disposition, including handoff tabs we keep alive: leaving a
-    // tab attached keeps Chrome's "started debugging this browser" banner up
-    // after the turn ends. The debugger re-attaches lazily on the next CDP call
-    // (the CLI runner and background handlers attach on demand), so dropping it
-    // here is loss-free while clearing the banner.
+    // Why: finalize detaches handoff tabs too; an attached tab keeps the "started debugging" banner on screen.
     await this.detachMany([
       ...agentTabsToClose,
       ...userTabsToRelease,
@@ -497,9 +493,7 @@ class BrowserBackend {
     }
     session.tabOrigins[String(tabId)] = origin;
     await this.store.save();
-    // Keep agent groups collapsed so new agent tabs stay out of the user's way.
-    // Never collapse a group that holds the active tab: Chrome would switch the
-    // user's window to another tab.
+    // Why: agent groups stay collapsed, except one holding the active tab; collapsing it switches the user's tab.
     const groupTabs = await chrome.tabs.query({ groupId }).catch(() => []);
     const userIsViewingGroup = groupTabs.some((tab) => tab.active);
     await chrome.tabGroups.update(groupId, {

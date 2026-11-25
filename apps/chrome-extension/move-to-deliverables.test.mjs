@@ -1,12 +1,3 @@
-// Node test for moveToDeliverables (the deliverable tab-group merge fix).
-// Run: node apps/chrome-extension/move-to-deliverables.test.mjs
-//
-// Loads background.js into a sandbox with stubbed chrome.* APIs, then exercises
-// the BrowserBackend.moveToDeliverables method against simulated Chrome
-// tab/group state. Verifies that pre-existing deliverable groups (the bug
-// scenario from session restore) are reused and de-duplicated instead of
-// producing parallel groups with the same title.
-
 import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
@@ -21,8 +12,8 @@ function createChromeFake() {
   const state = {
     nextTabId: 1000,
     nextGroupId: 100,
-    tabs: new Map(), // id -> { id, windowId, groupId }
-    groups: new Map(), // id -> { id, windowId, title, color, collapsed }
+    tabs: new Map(),
+    groups: new Map(),
     storage: {}
   };
 
@@ -140,7 +131,6 @@ function createChromeFake() {
     notifications: { create() {}, onClicked: { addListener() {} } }
   };
 
-  // helpers used by tests
   function createTab({ windowId = 1, groupId = -1 } = {}) {
     const id = state.nextTabId++;
     state.tabs.set(id, { id, windowId, groupId });
@@ -169,14 +159,9 @@ function createChromeFake() {
 }
 
 async function loadController(bgSource, chromeFake) {
-  // Stop background.js from auto-instantiating its main classes by trimming
-  // top-level bootstrap. We rebuild minimal pieces from the exports we need.
-  // Simplest path: evaluate the file with a sandbox that exposes the classes
-  // we need via globalThis hooks we inject before evaluation.
   const inject = `
 globalThis.__obu_export = (name, value) => { globalThis[name] = value; };
 `;
-  // Append exporter at end so we capture symbols after class definitions.
   const exporter = `
 __obu_export("SessionStore", SessionStore);
 __obu_export("BrowserBackend", BrowserBackend);
@@ -197,10 +182,6 @@ __obu_export("DELIVERABLE_GROUP_TITLE", DELIVERABLE_GROUP_TITLE);
     crypto: globalThis.crypto
   });
   vm.runInContext(inject, context);
-  // We can't easily prevent background.js bootstrap from running other code,
-  // but we can survive it by stubbing the symbols it needs. The file does set
-  // up listeners at module load — our chrome fake supplies addListener stubs.
-  // It also tries to connect a native messaging port: stub it.
   vm.runInContext(
     "chrome.runtime.connectNative = () => ({ onMessage: { addListener(){} }, onDisconnect: { addListener(){} }, postMessage(){}, disconnect(){} });",
     context
@@ -215,8 +196,6 @@ __obu_export("DELIVERABLE_GROUP_TITLE", DELIVERABLE_GROUP_TITLE);
 
 function makeController(SessionStore, BrowserBackend) {
   const store = new SessionStore();
-  // BrowserBackend constructor signature is unknown; build a minimal stub
-  // that only relies on `this.store`.
   const controller = Object.create(BrowserBackend.prototype);
   controller.store = store;
   controller.activeTabsBySession = new Map();
@@ -226,15 +205,12 @@ function makeController(SessionStore, BrowserBackend) {
 async function run() {
   const bgSource = await readFile(BG_PATH, "utf8");
 
-  // === Test 1: existing deliverable group is reused (no duplicate created) ===
   {
     const { chrome, helpers } = createChromeFake();
     const { SessionStore, BrowserBackend } = await loadController(bgSource, chrome);
     const { controller, store } = makeController(SessionStore, BrowserBackend);
     await store.ready;
 
-    // Simulate session-restored state: existing tab already in a deliverable
-    // group with id 100, but our stored deliverableGroupId is null.
     const existingGroupId = helpers.createGroup({ windowId: 1, title: DELIVERABLE_TITLE });
     const restoredTab = helpers.createTab({ windowId: 1, groupId: existingGroupId });
     const newTab = helpers.createTab({ windowId: 1, groupId: -1 });
@@ -249,15 +225,12 @@ async function run() {
     console.log("test 1 ok: reused existing deliverable group");
   }
 
-  // === Test 2: two stale duplicate groups get merged into one ===
   {
     const { chrome, helpers } = createChromeFake();
     const { SessionStore, BrowserBackend } = await loadController(bgSource, chrome);
     const { controller, store } = makeController(SessionStore, BrowserBackend);
     await store.ready;
 
-    // Reproduce the exact bug state described by the user: two groups with
-    // the same deliverable title, each holding a tab.
     const groupA = helpers.createGroup({ windowId: 1, title: DELIVERABLE_TITLE });
     const groupB = helpers.createGroup({ windowId: 1, title: DELIVERABLE_TITLE });
     const tabA = helpers.createTab({ windowId: 1, groupId: groupA });
@@ -274,7 +247,6 @@ async function run() {
     console.log("test 2 ok: merged duplicate deliverable groups");
   }
 
-  // === Test 3: no existing group at all -> creates one ===
   {
     const { chrome, helpers } = createChromeFake();
     const { SessionStore, BrowserBackend } = await loadController(bgSource, chrome);
@@ -290,7 +262,6 @@ async function run() {
     console.log("test 3 ok: created new deliverable group when none existed");
   }
 
-  // === Test 4: per-window isolation — two windows with deliverable groups, each gets its own ===
   {
     const { chrome, helpers } = createChromeFake();
     const { SessionStore, BrowserBackend } = await loadController(bgSource, chrome);

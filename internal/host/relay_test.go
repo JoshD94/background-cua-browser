@@ -290,8 +290,6 @@ func shortSocketDir(t *testing.T) string {
 	return dir
 }
 
-// A client that never reads must not stall notifications or responses for
-// other clients (screencast frames used to freeze every agent).
 func TestRelaySlowClientDoesNotBlockOthers(t *testing.T) {
 	hostToExtensionReader, hostToExtensionWriter := net.Pipe()
 	defer hostToExtensionReader.Close()
@@ -320,7 +318,6 @@ func TestRelaySlowClientDoesNotBlockOthers(t *testing.T) {
 	defer active.Close()
 	time.Sleep(50 * time.Millisecond)
 
-	// Flood notifications (about 64 MB) that the idle client never reads.
 	frame := strings.Repeat("x", 64*1024)
 	var extensionWrite sync.Mutex
 	go func() {
@@ -333,7 +330,6 @@ func TestRelaySlowClientDoesNotBlockOthers(t *testing.T) {
 			}
 		}
 	}()
-	// Let the flood fill the idle client's socket buffer first.
 	time.Sleep(500 * time.Millisecond)
 	if err := wire.WriteJSON(active, map[string]any{"jsonrpc": "2.0", "id": 1, "method": "ping"}); err != nil {
 		t.Fatal(err)
