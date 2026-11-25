@@ -179,7 +179,7 @@ func newSetupCommand() *cobra.Command {
 	cmd.Flags().StringVar(&binaryPath, "path", "", "native host binary target for the stable host link")
 	cmd.Flags().StringVar(&externalExtensionOutput, "external-extension-output", "", "Chrome external extension JSON output path")
 	cmd.Flags().StringVar(&zipPath, "zip", "", "existing extension ZIP path; use it instead of the Chrome Web Store")
-	cmd.Flags().StringVar(&browser, "browser", "", "browser to register (chrome, chrome-beta, bitbrowser, or BitBrowser instance id)")
+	cmd.Flags().StringVar(&browser, "browser", "", "browser to register (chrome, chrome-beta, brave, bitbrowser, or BitBrowser instance id)")
 	cmd.Flags().BoolVar(&noOpen, "no-open", false, "register Chrome integration without opening Chrome or the file manager")
 	cmd.AddCommand(newSetupBetaCommand())
 	return cmd
@@ -210,7 +210,7 @@ func newSetupBetaCommand() *cobra.Command {
 	cmd.Flags().StringVar(&extensionID, "extension-id", defaultChromeExtensionID, "Chrome extension id for allowed_origins")
 	cmd.Flags().StringVar(&binaryPath, "path", "", "native host binary target for the stable host link")
 	cmd.Flags().StringVar(&zipPath, "zip", "", "existing extension zip path; defaults to the latest GitHub Release zip")
-	cmd.Flags().StringVar(&browser, "browser", "", "browser to register (chrome, chrome-beta, bitbrowser, or BitBrowser instance id)")
+	cmd.Flags().StringVar(&browser, "browser", "", "browser to register (chrome, chrome-beta, brave, bitbrowser, or BitBrowser instance id)")
 	cmd.Flags().BoolVar(&noOpen, "no-open", false, "download and unpack the extension without opening Chrome")
 	return cmd
 }
@@ -331,7 +331,7 @@ func newInstallManifestCommand() *cobra.Command {
 	cmd.Flags().StringVar(&extensionID, "extension-id", defaultChromeExtensionID, "Chrome extension id for allowed_origins")
 	cmd.Flags().StringVar(&binaryPath, "path", "", "native host binary target for the stable host link")
 	cmd.Flags().StringVar(&outputPath, "output", "", "native host manifest output path")
-	cmd.Flags().StringVar(&browser, "browser", "", "browser to register (chrome, chrome-beta, bitbrowser, or BitBrowser instance id)")
+	cmd.Flags().StringVar(&browser, "browser", "", "browser to register (chrome, chrome-beta, brave, bitbrowser, or BitBrowser instance id)")
 	return cmd
 }
 
@@ -371,6 +371,19 @@ func installNativeManifestForBrowser(extensionID string, binaryPath string, outp
 	}
 	if err := os.WriteFile(path, append(payload, '\n'), 0o600); err != nil {
 		return "", err
+	}
+	if outputPath == "" && runtime.GOOS == "darwin" {
+		if root, err := browserRootForInstallSelector(browserSelector); err == nil && root.BrowserID == "brave" {
+			if chromeRoot, err := browserRootForInstallSelector("chrome"); err == nil {
+				extra := filepath.Join(chromeRoot.Root, "NativeMessagingHosts", filepath.Base(path))
+				if err := os.MkdirAll(filepath.Dir(extra), 0o700); err != nil {
+					return "", err
+				}
+				if err := os.WriteFile(extra, append(payload, '\n'), 0o644); err != nil {
+					return "", err
+				}
+			}
+		}
 	}
 	if outputPath == "" && runtime.GOOS == "windows" {
 		key := `HKCU\Software\Google\Chrome\NativeMessagingHosts\` + host.NativeHostName
@@ -1141,7 +1154,7 @@ func addSocketFlags(cmd *cobra.Command, options *socketOptions) {
 	cmd.Flags().StringVar(&options.socketDir, "socket-dir", host.DefaultSocketDir, "directory containing active socket registry")
 	cmd.Flags().DurationVar(&options.timeout, "timeout", 10*time.Second, "request timeout")
 	cmd.Flags().StringVar(&options.sessionID, "session-id", options.sessionID, "browser session id used for tab grouping and cleanup")
-	cmd.Flags().StringVar(&options.browser, "browser", "", "browser selector (chrome, chrome-beta, bitbrowser, or display name)")
+	cmd.Flags().StringVar(&options.browser, "browser", "", "browser selector (chrome, chrome-beta, brave, bitbrowser, or display name)")
 	cmd.Flags().StringVar(&options.profile, "profile", "", "Chrome profile selector (directory name like \"Default\" / \"Profile 1\" or display name like \"Eva\")")
 }
 
@@ -1575,6 +1588,11 @@ func supportedBrowserProfileRoots() ([]browserProfileRoot, error) {
 				BrowserName: "Google Chrome Beta",
 				Root:        filepath.Join(home, "Library/Application Support/Google/Chrome Beta"),
 			},
+			{
+				BrowserID:   "brave",
+				BrowserName: "Brave Browser",
+				Root:        filepath.Join(home, "Library/Application Support/BraveSoftware/Brave-Browser"),
+			},
 		}
 		bitBrowserRoots, err := bitBrowserProfileRoots(home)
 		if err != nil {
@@ -1583,11 +1601,18 @@ func supportedBrowserProfileRoots() ([]browserProfileRoot, error) {
 		roots = append(roots, bitBrowserRoots...)
 		return roots, nil
 	case "linux":
-		return []browserProfileRoot{{
-			BrowserID:   "chrome",
-			BrowserName: "Google Chrome",
-			Root:        filepath.Join(home, ".config/google-chrome"),
-		}}, nil
+		return []browserProfileRoot{
+			{
+				BrowserID:   "chrome",
+				BrowserName: "Google Chrome",
+				Root:        filepath.Join(home, ".config/google-chrome"),
+			},
+			{
+				BrowserID:   "brave",
+				BrowserName: "Brave Browser",
+				Root:        filepath.Join(home, ".config/BraveSoftware/Brave-Browser"),
+			},
+		}, nil
 	case "windows":
 		localAppData := os.Getenv("LOCALAPPDATA")
 		if strings.TrimSpace(localAppData) == "" {
@@ -1603,6 +1628,11 @@ func supportedBrowserProfileRoots() ([]browserProfileRoot, error) {
 				BrowserID:   "chrome-beta",
 				BrowserName: "Google Chrome Beta",
 				Root:        filepath.Join(localAppData, "Google", "Chrome Beta", "User Data"),
+			},
+			{
+				BrowserID:   "brave",
+				BrowserName: "Brave Browser",
+				Root:        filepath.Join(localAppData, "BraveSoftware", "Brave-Browser", "User Data"),
 			},
 		}, nil
 	default:
@@ -2933,7 +2963,11 @@ func defaultNativeHostManifestPathForBrowser(browserSelector string) (string, er
 		}
 		return filepath.Join(root.Root, "NativeMessagingHosts", filename), nil
 	case "linux":
-		return filepath.Join(home, ".config/google-chrome/NativeMessagingHosts", filename), nil
+		root, err := browserRootForInstallSelector(browserSelector)
+		if err != nil {
+			return "", err
+		}
+		return filepath.Join(root.Root, "NativeMessagingHosts", filename), nil
 	case "windows":
 		localAppData := os.Getenv("LOCALAPPDATA")
 		if strings.TrimSpace(localAppData) == "" {
