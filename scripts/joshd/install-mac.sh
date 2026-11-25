@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
 # Run on the remote host. Installs everything on the Mac without touching any browser window:
 # native host + Brave registration (Brave 1.100 reads Chrome's NativeMessagingHosts folder), keyed extension folder, agent-tabs CLI/SDK,
-# browser_tabs MCP server, brave-agent launcher and "Brave Agent.app".
-# Registers the MCP server for personal Claude on the Mac and on the remote host.
+# brave-agent launcher and "Brave Agent.app". The cua MCP server (background-cua) is the agent interface.
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 "$here/stage-mac.sh"
@@ -37,8 +36,4 @@ PLIST
 # Register for the next login only (bootstrap would run it now; Brave is already running, so it would be a no-op anyway).
 launchctl bootout "gui/$(id -u)/org.open-browser-use.brave-agent" 2>/dev/null || true
 launchctl bootstrap "gui/$(id -u)" "$plist" 2>/dev/null || true
-~/.local/bin/claude mcp remove -s user browser_tabs >/dev/null 2>&1 || true
-~/.local/bin/claude mcp add -s user browser_tabs -- /usr/bin/python3 -I "$HOME/.local/share/open-browser-use/agent_tabs_mcp.py"
 MAC
-CLAUDE_CONFIG_DIR="$HOME/.claude-personal" claude mcp remove -s user browser_tabs >/dev/null 2>&1 || true
-CLAUDE_CONFIG_DIR="$HOME/.claude-personal" claude mcp add -s user browser_tabs -- ssh -o BatchMode=yes mac '/usr/bin/python3 -I ~/.local/share/open-browser-use/agent_tabs_mcp.py'

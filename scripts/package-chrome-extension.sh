@@ -34,14 +34,12 @@ const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
 const requiredFiles = [
   "manifest.json",
   "background.js",
-  "content-cursor.js",
   "content-webmcp-main.js",
   "content-webmcp-bridge.js",
   "icons/icon-16.png",
   "icons/icon-32.png",
   "icons/icon-48.png",
   "icons/icon-128.png",
-  "images/cursor-chat.png",
   "popup.css",
   "popup.html",
   "popup.js"
@@ -56,18 +54,6 @@ if (manifest.background?.service_worker !== "background.js") {
 }
 if (!manifest.permissions?.includes("nativeMessaging")) {
   errors.push("permissions must include nativeMessaging");
-}
-const webResources = manifest.web_accessible_resources ?? [];
-if (
-  !webResources.some(
-    (entry) =>
-      Array.isArray(entry.resources) &&
-      entry.resources.includes("images/cursor-chat.png") &&
-      Array.isArray(entry.matches) &&
-      entry.matches.includes("<all_urls>")
-  )
-) {
-  errors.push("web_accessible_resources must expose images/cursor-chat.png to <all_urls>");
 }
 for (const size of ["16", "32", "48", "128"]) {
   if (manifest.icons?.[size] !== `icons/icon-${size}.png`) {
@@ -97,7 +83,6 @@ if (errors.length > 0) {
 NODE
 
 node --check "${extension_dir}/background.js" >&2
-node --check "${extension_dir}/content-cursor.js" >&2
 node --check "${extension_dir}/content-webmcp-main.js" >&2
 node --check "${extension_dir}/content-webmcp-bridge.js" >&2
 node --check "${extension_dir}/popup.js" >&2
@@ -113,14 +98,12 @@ while IFS= read -r file; do
 done <<'EOF'
 manifest.json
 background.js
-content-cursor.js
 content-webmcp-main.js
 content-webmcp-bridge.js
 icons/icon-16.png
 icons/icon-32.png
 icons/icon-48.png
 icons/icon-128.png
-images/cursor-chat.png
 popup.css
 popup.html
 popup.js
@@ -131,14 +114,12 @@ EOF
   zip -q -r "${zip_path}" \
     manifest.json \
     background.js \
-    content-cursor.js \
     content-webmcp-main.js \
     content-webmcp-bridge.js \
     icons/icon-16.png \
     icons/icon-32.png \
     icons/icon-48.png \
     icons/icon-128.png \
-    images/cursor-chat.png \
     popup.css \
     popup.html \
     popup.js

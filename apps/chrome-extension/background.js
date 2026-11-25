@@ -9,7 +9,6 @@ const DEFAULT_CDP_TIMEOUT_MS = 10_000;
 const DEFAULT_WEBMCP_TIMEOUT_MS = 10_000;
 const DEFAULT_WEBMCP_LIST_TIMEOUT_MS = 5_000;
 const WEBMCP_TIMEOUT_GRACE_MS = 1_500;
-const CURSOR_ARRIVAL_TIMEOUT_MS = 1_000;
 const MAX_USER_TABS = 1000;
 const DEFAULT_SESSION_GROUP_TITLE = "Task - OBU";
 const DELIVERABLE_GROUP_TITLE = "✅ Open Browser Use";
@@ -303,16 +302,13 @@ class BrowserBackend {
     this.webMcpGate = webMcpGate;
     this.attachedTabs = new Set();
     this.activeTabsBySession = new Map();
-    this.cursorByTabId = new Map();
     this.downloadFilenamesById = new Map();
     this.downloadUrlsById = new Map();
     this.downloadsById = new Map();
     this.downloadWaiters = new Set();
     this.downloadChangeListeners = new Set();
-    this.cursorArrivalWaitersByKey = new Map();
     this.fileChoosersById = new Map();
     this.fileChooserWaitersByTabId = new Map();
-    this.nextCursorMoveSequence = 1;
     chrome.debugger.onDetach.addListener((source) => {
       if (typeof source.tabId === "number") {
         this.attachedTabs.delete(source.tabId);
@@ -523,7 +519,6 @@ class BrowserBackend {
     }
     for (const tabId of [...agentTabsToClose, ...userTabsToRelease, ...deliverableTabs]) {
       delete sessionState.tabOrigins[String(tabId)];
-      this.cursorByTabId.delete(tabId);
     }
     if (handoffTabs.length > 0) {
       sessionState.activeTabId = handoffTabs.includes(sessionState.activeTabId)
@@ -648,43 +643,11 @@ class BrowserBackend {
   }
 
   async moveMouse(params) {
-    const session = await this.requireSession(params);
+    await this.requireSession(params);
     await this.requireSessionTab(params, "moveMouse");
-    const tabId = requireTabId(params, "moveMouse");
+    requireTabId(params, "moveMouse");
     if (!Number.isFinite(params.x) || !Number.isFinite(params.y)) {
       throw new Error("moveMouse requires finite x and y");
-    }
-    const cursorReady = await this.ensureCursorContentScript(session.sessionId, tabId);
-    if (!cursorReady) {
-      throw new Error(`Cannot inject cursor content script into tab ${tabId}`);
-    }
-    const moveSequence = this.nextCursorMoveSequence;
-    this.nextCursorMoveSequence += 1;
-    const cursor = {
-      moveSequence,
-      visible: true,
-      x: params.x,
-      y: params.y
-    };
-    this.cursorByTabId.set(tabId, cursor);
-    const arrivalWaiter =
-      params.waitForArrival === false
-        ? null
-        : this.createCursorArrivalWaiter(params.session_id, params.turn_id, moveSequence);
-    try {
-      await chrome.tabs.sendMessage(tabId, {
-        type: "OPEN_BROWSER_USE_CURSOR",
-        sessionId: params.session_id,
-        turnId: params.turn_id,
-        moveSequence,
-        x: cursor.x,
-        y: cursor.y,
-        visible: cursor.visible
-      });
-      await arrivalWaiter?.promise;
-    } catch (error) {
-      arrivalWaiter?.cancel();
-      throw error;
     }
   }
 
@@ -879,15 +842,9 @@ class BrowserBackend {
     const tabs = await this.getSessionTabs(session.sessionId);
     await this.detachMany(tabs.filter(hasTabId).map((tab) => tab.id));
     this.activeTabsBySession.delete(session.sessionId);
-    for (const tab of tabs) {
-      if (hasTabId(tab)) {
-        this.cursorByTabId.delete(tab.id);
-      }
-    }
     const sessionState = await this.store.getSession(session.sessionId);
     sessionState.activeTabId = null;
     await this.store.save();
-    await Promise.allSettled(tabs.filter(hasTabId).map((tab) => this.publishCursorState(tab.id)));
   }
 
   async executeUnhandledCommand(params) {
@@ -945,16 +902,6 @@ class BrowserBackend {
     }
   }
 
-  notifyCursorArrived(params) {
-    const moveSequence = params?.moveSequence;
-    if (!Number.isInteger(moveSequence)) {
-      return false;
-    }
-    const waiter = this.cursorArrivalWaitersByKey.get(cursorArrivalKey(params.sessionId, params.turnId, moveSequence));
-    waiter?.();
-    return Boolean(waiter);
-  }
-
   handleCdpEvent(source, method, params) {
     if (method !== "Page.fileChooserOpened" || typeof source?.tabId !== "number") {
       return;
@@ -991,46 +938,8 @@ class BrowserBackend {
     });
   }
 
-  readCursorOverlayState(tabId) {
-    for (const [sessionId, activeTabId] of this.activeTabsBySession) {
-      if (activeTabId === tabId) {
-        return {
-          cursor: this.cursorByTabId.get(tabId) ?? null,
-          isVisible: true,
-          sessionId,
-          turnId: null
-        };
-      }
-    }
-    return {
-      cursor: null,
-      isVisible: false,
-      sessionId: null,
-      turnId: null
-    };
-  }
-
   isBrowserControlActive() {
     return this.activeTabsBySession.size > 0;
-  }
-
-  createCursorArrivalWaiter(sessionId, turnId, moveSequence) {
-    const key = cursorArrivalKey(sessionId, turnId, moveSequence);
-    let timeoutId;
-    let resolvePromise;
-    const resolve = () => {
-      if (timeoutId !== undefined) {
-        clearTimeout(timeoutId);
-      }
-      this.cursorArrivalWaitersByKey.delete(key);
-      resolvePromise?.();
-    };
-    const promise = new Promise((resolveInner) => {
-      resolvePromise = resolveInner;
-      timeoutId = setTimeout(resolve, CURSOR_ARRIVAL_TIMEOUT_MS);
-      this.cursorArrivalWaitersByKey.set(key, resolve);
-    });
-    return { promise, cancel: resolve };
   }
 
   emitDownloadChange(change) {
@@ -1165,7 +1074,6 @@ class BrowserBackend {
     session.activeTabId = tabId;
     this.activeTabsBySession.set(sessionId, tabId);
     await this.store.save();
-    await this.publishCursorState(tabId);
   }
 
   async getSessionTabs(sessionId) {
@@ -1312,25 +1220,6 @@ class BrowserBackend {
           this.fileChoosersById.delete(fileChooserId);
         }
       }
-      this.cursorByTabId.delete(tabId);
-    }
-  }
-
-  async ensureCursorContentScript(sessionId, tabId) {
-    try {
-      const response = await chrome.tabs.sendMessage(tabId, { type: "OPEN_BROWSER_USE_PING" });
-      if (response?.ok) {
-        return true;
-      }
-    } catch {}
-    try {
-      await chrome.scripting.executeScript({
-        target: { tabId },
-        files: ["content-cursor.js"]
-      });
-      return true;
-    } catch {
-      return false;
     }
   }
 
@@ -1392,21 +1281,6 @@ class BrowserBackend {
       }
     } catch {}
     throw new Error(`WebMCP bridge is unavailable in tab ${tabId}`);
-  }
-
-  async publishCursorState(tabId) {
-    if (!(await this.ensureCursorContentScript(null, tabId))) {
-      return false;
-    }
-    try {
-      const response = await chrome.tabs.sendMessage(tabId, {
-        type: "OPEN_BROWSER_USE_CURSOR_STATE",
-        state: this.readCursorOverlayState(tabId)
-      });
-      return response?.ok === true;
-    } catch {
-      return false;
-    }
   }
 }
 
@@ -1651,10 +1525,6 @@ function downloadStatus(delta) {
   }
 }
 
-function cursorArrivalKey(sessionId, turnId, moveSequence) {
-  return `${sessionId}:${turnId}:${moveSequence}`;
-}
-
 async function withTimeout(timeoutMs, fn) {
   let timeout;
   try {
@@ -1708,19 +1578,10 @@ const webMcpGate = new WebMcpGate();
 const backend = new BrowserBackend({ webMcpGate });
 const transport = new NativeTransport(NATIVE_HOST_NAME);
 const peer = new JsonRpcPeer(transport, backend);
-chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   if (message?.type === "GET_NATIVE_HOST_STATUS") {
     const status = transport.getStatus();
     sendResponse({ ok: status.state === "connected", status, error: status.error });
-    return true;
-  }
-  if (message?.type === "GET_OPEN_BROWSER_USE_CURSOR_STATE") {
-    const tabId = typeof sender.tab?.id === "number" ? sender.tab.id : -1;
-    sendResponse({ ok: true, state: backend.readCursorOverlayState(tabId) });
-    return true;
-  }
-  if (message?.type === "OPEN_BROWSER_USE_CURSOR_ARRIVED") {
-    sendResponse({ ok: backend.notifyCursorArrived(message) });
     return true;
   }
   return false;

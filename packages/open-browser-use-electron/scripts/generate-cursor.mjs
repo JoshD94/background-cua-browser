@@ -2,11 +2,9 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { inflateSync } from 'node:zlib';
 import { createHash } from 'node:crypto';
 
-// The extension is the source of truth for the bitmap, geometry and animation.
-// Generate a self-contained npm artifact without chrome.runtime or image requests.
-const extension = new URL('../../../apps/chrome-extension/', import.meta.url);
-const source = await readFile(new URL('content-cursor.js', extension), 'utf8');
-const png = await readFile(new URL('images/cursor-chat.png', extension));
+const cursorDir = new URL('../cursor/', import.meta.url);
+const source = await readFile(new URL('content-cursor.js', cursorDir), 'utf8');
+const png = await readFile(new URL('cursor-chat.png', cursorDir));
 const width = png.readUInt32BE(16), height = png.readUInt32BE(20);
 if (png.subarray(0,8).toString('hex') !== '89504e470d0a1a0a' || png[24] !== 8 || png[25] !== 6 || png[28] !== 0) throw new Error('Cursor asset must be a noninterlaced RGBA8 PNG');
 const chunks = [];
