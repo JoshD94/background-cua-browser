@@ -1483,11 +1483,13 @@ function timeoutFrom(params) {
 
 function watchTabLoad() {
   const seen = new Map();
+  let wake = () => {};
   const listener = (tabId, change) => {
     const entry = seen.get(tabId) ?? { loading: false, complete: false };
     if (change.status === "loading") { entry.loading = true; entry.complete = false; }
     if (change.status === "complete" && entry.loading) entry.complete = true;
     seen.set(tabId, entry);
+    wake();
   };
   chrome.tabs.onUpdated.addListener(listener);
   return {
@@ -1504,7 +1506,7 @@ function watchTabLoad() {
             return { tab, complete: true };
           }
           if (Date.now() >= deadline) return { tab, complete: false };
-          await new Promise((resolve) => setTimeout(resolve, 50));
+          await new Promise((resolve) => { wake = resolve; setTimeout(resolve, 100); });
         }
       } finally {
         chrome.tabs.onUpdated.removeListener(listener);
