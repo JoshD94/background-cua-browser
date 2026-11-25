@@ -257,8 +257,15 @@ class BrowserBackend {
     const session = await this.requireSession(params);
     const url = typeof params.url === "string" && params.url ? params.url : null;
     const watch = url && params.wait ? watchTabLoad() : null;
-    const chromeTab = await createBackgroundTab(url);
-    await this.ensureSessionGroup(session.sessionId, chromeTab.id, "agent");
+    let chromeTab;
+    try {
+      chromeTab = await createBackgroundTab(url, await this.sessionWindowId(session.sessionId));
+      await this.ensureSessionGroup(session.sessionId, chromeTab.id, "agent");
+    } catch (error) {
+      watch?.stop();
+      if (hasTabId(chromeTab)) await chrome.tabs.remove(chromeTab.id).catch(() => {});
+      throw error;
+    }
     await this.setSessionActiveTab(session.sessionId, chromeTab.id);
     if (!watch) return { ...toBrowserTab(chromeTab), active: true };
     const loaded = await watch.wait(chromeTab.id, timeoutFrom(params), null);
@@ -476,6 +483,12 @@ class BrowserBackend {
     return result.result?.value;
   }
 
+  async sessionWindowId(sessionId) {
+    const session = await this.store.getSession(sessionId);
+    if (typeof session.chromeGroupId !== "number") return null;
+    return (await chrome.tabGroups.get(session.chromeGroupId).catch(() => null))?.windowId ?? null;
+  }
+
   async ensureSessionGroup(sessionId, tabId, origin) {
     const session = await this.store.getSession(sessionId);
     let groupId = session.chromeGroupId;
@@ -488,7 +501,8 @@ class BrowserBackend {
       }
     }
     if (typeof groupId !== "number") {
-      groupId = await chrome.tabs.group({ tabIds: [tabId] });
+      const { windowId } = await chrome.tabs.get(tabId);
+      groupId = await chrome.tabs.group({ tabIds: [tabId], createProperties: { windowId } });
       session.chromeGroupId = groupId;
     }
     session.tabOrigins[String(tabId)] = origin;
@@ -774,6 +788,12 @@ function quietDomAction(action, selector, value, limit, guard, textLimit = 20000
     if (action === "snapshot") {
       return { ...page, elements: interactive().slice(0, limit).map(describe), text: document.body && textLimit > 0 ? document.body.innerText.slice(0, textLimit) : "" };
     }
+    if (action === "find") {
+      const el = typeof selector === "string" ? document.querySelector(selector) : null;
+      const shown = selector == null || (el !== null && el.getClientRects().length > 0);
+      const text = value == null || (document.body?.innerText ?? "").toLowerCase().includes(String(value).toLowerCase());
+      return { ...page, found: shown && text };
+    }
     if (action === "read") {
       const el = selector == null ? document.body : find();
       if (!el) return { error: `No element for ${selector}` };
@@ -861,6 +881,9 @@ function watchTabLoad() {
   };
   chrome.tabs.onUpdated.addListener(listener);
   return {
+    stop() {
+      chrome.tabs.onUpdated.removeListener(listener);
+    },
     async wait(tabId, timeoutMs, previousUrl) {
       const deadline = Date.now() + timeoutMs;
       let tab = null;
@@ -883,8 +906,8 @@ function watchTabLoad() {
   };
 }
 
-async function createBackgroundTab(url = null) {
-  const windowId = await chooseWindowId();
+async function createBackgroundTab(url = null, preferredWindowId = null) {
+  const windowId = await chooseWindowId(preferredWindowId);
   if (typeof windowId === "number") {
     const tab = await chrome.tabs.create({ active: false, url: url ?? "about:blank", windowId });
     if (hasTabId(tab)) {
@@ -903,10 +926,11 @@ async function createBackgroundTab(url = null) {
   return tab;
 }
 
-async function chooseWindowId() {
-  const windows = await chrome.windows.getAll({ windowTypes: ["normal"] });
-  const focused = windows.find((win) => win.focused && typeof win.id === "number");
-  return focused?.id ?? windows.find((win) => typeof win.id === "number")?.id ?? null;
+async function chooseWindowId(preferredWindowId = null) {
+  const windows = (await chrome.windows.getAll({ windowTypes: ["normal"] }))
+    .filter((win) => typeof win.id === "number" && !win.alwaysOnTop);
+  const pick = windows.find((win) => win.id === preferredWindowId) ?? windows.find((win) => win.focused) ?? windows[0];
+  return pick?.id ?? null;
 }
 
 async function readGroupTitles(tabs) {
