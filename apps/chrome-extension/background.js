@@ -3,6 +3,7 @@ const NATIVE_HOST_STATUS_KEY = "OPEN_BROWSER_USE_NATIVE_HOST_STATUS";
 const SESSION_STATE_KEY = "OPEN_BROWSER_USE_SESSION_STATE";
 const WEBMCP_ENABLED_KEY = "OPEN_BROWSER_USE_WEBMCP_ENABLED";
 const RECONNECT_ALARM_NAME = "open-browser-use-native-reconnect";
+const QUIET_FROZEN_AFTER_MS = 800;
 const HEARTBEAT_ALARM_NAME = "open-browser-use-heartbeat";
 const DEFAULT_CDP_TIMEOUT_MS = 10_000;
 const DEFAULT_WEBMCP_TIMEOUT_MS = 10_000;
@@ -321,6 +322,11 @@ class BrowserBackend {
 
   ping() {
     return "pong";
+  }
+
+  reloadExtension() {
+    setTimeout(() => chrome.runtime.reload(), 100);
+    return { reloading: true };
   }
 
   async getInfo() {
@@ -1097,11 +1103,61 @@ class BrowserBackend {
     }
     session.tabOrigins[String(tabId)] = origin;
     await this.store.save();
+    // Keep agent groups collapsed so new agent tabs stay out of the user's way.
+    // Never collapse a group that holds the active tab: Chrome would switch the
+    // user's window to another tab.
+    const groupTabs = await chrome.tabs.query({ groupId }).catch(() => []);
+    const userIsViewingGroup = groupTabs.some((tab) => tab.active);
     await chrome.tabGroups.update(groupId, {
       title: session.title,
       color: "blue",
-      collapsed: false
+      collapsed: !userIsViewingGroup
     });
+  }
+
+  /**
+   * Quiet actions: run a fixed DOM primitive through chrome.scripting instead of
+   * chrome.debugger, so no "started debugging this browser" infobar appears.
+   * Cost: events are synthetic (isTrusted=false), no screenshots of background
+   * tabs, no CDP domains. Actions: snapshot, read, fill, click, select, check.
+   */
+  async quietAction(params) {
+    await this.requireSessionTab(params, "quietAction");
+    const tabId = requireTabId(params, "quietAction");
+    const action = requireNonEmptyString(params.action, "quietAction requires action");
+    const running = chrome.scripting.executeScript({
+      target: { tabId },
+      world: "ISOLATED",
+      func: quietDomAction,
+      args: [action, params.selector ?? null, params.value ?? null, params.limit ?? 200, params.guard ?? null]
+    });
+    const stalled = Symbol("stalled");
+    let injections = await Promise.race([running, new Promise((resolve) => setTimeout(() => resolve(stalled), QUIET_FROZEN_AFTER_MS))]);
+    if (injections === stalled) {
+      await this.wakeFrozenTab(tabId);
+      injections = await running;
+    }
+    const [injection] = injections;
+    if (injection?.result && typeof injection.result === "object" && injection.result.error) {
+      throw new Error(injection.result.error);
+    }
+    return injection?.result ?? null;
+  }
+
+  async wakeFrozenTab(tabId) {
+    const attachedHere = !this.attachedTabs.has(tabId);
+    if (attachedHere) {
+      try {
+        await chrome.debugger.attach({ tabId }, "1.3");
+      } catch (error) {
+        if (!String(error?.message ?? error).includes("Another debugger")) throw error;
+      }
+    }
+    try {
+      await chrome.debugger.sendCommand({ tabId }, "Page.setWebLifecycleState", { state: "active" });
+    } finally {
+      if (attachedHere) await chrome.debugger.detach({ tabId }).catch(() => {});
+    }
   }
 
   async setSessionActiveTab(sessionId, tabId) {
@@ -1376,11 +1432,110 @@ function toUserTab(tab, groupTitles) {
     typeof tab.groupId === "number" && tab.groupId !== -1 ? groupTitles.get(tab.groupId) : undefined;
   return {
     id: tab.id,
+    active: tab.active === true,
+    ...(typeof tab.windowId === "number" ? { windowId: tab.windowId } : {}),
     ...(tab.title ? { title: tab.title } : {}),
     ...(tab.url ? { url: tab.url } : {}),
     ...(lastAccessed ? { lastOpened: lastAccessed } : {}),
     ...(groupTitle ? { tabGroup: groupTitle } : {})
   };
+}
+
+function quietDomAction(action, selector, value, limit, guard) {
+  const masked = (el) => el instanceof HTMLInputElement && el.type === "password";
+  const describe = (el, index) => {
+    const rect = el.getBoundingClientRect();
+    const secret = masked(el);
+    const label =
+      el.getAttribute("aria-label") ||
+      (el.labels && el.labels[0] && el.labels[0].innerText) ||
+      el.getAttribute("placeholder") ||
+      el.innerText ||
+      (secret ? "" : el.value) ||
+      "";
+    const hasValue = typeof el.value === "string" && el.tagName !== "BUTTON";
+    return {
+      index,
+      tag: el.tagName.toLowerCase(),
+      ...(el.id ? { id: el.id } : {}),
+      ...(el.name ? { name: el.name } : {}),
+      ...(el.type ? { type: el.type } : {}),
+      label: String(label).trim().slice(0, 120),
+      ...(hasValue && !secret ? { value: el.value.slice(0, 200) } : {}),
+      ...(hasValue && secret ? { filled: el.value.length > 0 } : {}),
+      ...(el.type === "checkbox" || el.type === "radio" ? { checked: el.checked } : {}),
+      ...(el.href ? { href: el.href } : {}),
+      visible: rect.width > 0 && rect.height > 0,
+      inViewport: rect.bottom > 0 && rect.right > 0 && rect.top < innerHeight && rect.left < innerWidth
+    };
+  };
+  const interactive = () =>
+    [...document.querySelectorAll(
+      "a[href],button,input,select,textarea,[contenteditable=''],[contenteditable='true'],[role=button],[role=link],[role=checkbox],[role=textbox]"
+    )].filter((el) => !el.disabled);
+  const find = () => {
+    if (typeof selector === "number") return interactive()[selector] ?? null;
+    if (typeof selector === "string" && /^#\d+$/.test(selector)) return interactive()[Number(selector.slice(1))] ?? null;
+    return typeof selector === "string" ? document.querySelector(selector) : null;
+  };
+  const fire = (el, type) => el.dispatchEvent(new Event(type, { bubbles: true }));
+  const setNativeValue = (el, text) => {
+    const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype
+      : el instanceof HTMLSelectElement ? HTMLSelectElement.prototype
+      : HTMLInputElement.prototype;
+    const setter = Object.getOwnPropertyDescriptor(proto, "value")?.set;
+    if (setter) setter.call(el, text); else el.value = text;
+  };
+  const page = { url: location.href, title: document.title, visibility: document.visibilityState, hasFocus: document.hasFocus() };
+  try {
+    if (action === "snapshot") {
+      return { ...page, elements: interactive().slice(0, limit).map(describe), text: document.body ? document.body.innerText.slice(0, 20000) : "" };
+    }
+    if (action === "read") {
+      const el = selector == null ? document.body : find();
+      if (!el) return { error: `No element for ${selector}` };
+      return { ...page, text: (el.innerText ?? el.textContent ?? "").slice(0, 50000), ...(typeof el.value === "string" && !masked(el) ? { value: el.value } : {}) };
+    }
+    const el = find();
+    if (!el) return { error: `No element for ${selector}` };
+    if (action === "click") {
+      el.click();
+      return { ...page, clicked: describe(el, -1) };
+    }
+    if (action === "fill") {
+      if (guard) {
+        if (guard.origin && location.origin !== guard.origin) return { error: "guard: the page origin changed" };
+        if (guard.masked === true && !masked(el)) return { error: "guard: the element is not a password field" };
+        if (guard.masked === false && masked(el)) return { error: "guard: the element is a password field" };
+        if (guard.tag && el.tagName.toLowerCase() !== guard.tag) return { error: "guard: the element changed" };
+      }
+      if (el.isContentEditable) {
+        el.textContent = String(value ?? "");
+        el.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: String(value ?? "") }));
+      } else {
+        setNativeValue(el, String(value ?? ""));
+        fire(el, "input");
+        fire(el, "change");
+      }
+      return { ...page, filled: describe(el, -1) };
+    }
+    if (action === "select") {
+      const option = [...(el.options ?? [])].find((o) => o.value === value || o.text === value);
+      if (!option) return { error: `No option ${value}` };
+      setNativeValue(el, option.value);
+      fire(el, "input");
+      fire(el, "change");
+      return { ...page, selected: describe(el, -1) };
+    }
+    if (action === "check") {
+      const want = value !== false && value !== "false";
+      if (el.checked !== want) el.click();
+      return { ...page, checked: describe(el, -1) };
+    }
+    return { error: `Unknown quietAction ${action}` };
+  } catch (error) {
+    return { error: String(error && error.message ? error.message : error) };
+  }
 }
 
 function requireTabId(params, command) {
