@@ -19,8 +19,8 @@ Private fork of Open Browser Use: the Brave extension and native messaging host 
 
 ## Verify
 
-`scripts/verify`: gofmt, go vet, go test, `node --check`, `bash -n`, whitespace, extension tests. Go lives at
-`~/.local/go-toolchain/go/bin` on Yoga.
+`scripts/verify` (Yoga; needs Git and `uvx`): comment check, shellcheck (`scripts/verify` and `scripts/joshd/*.sh`),
+gofmt, go vet, go test, `node --check`, `bash -n`, whitespace, extension tests. Go lives at `~/.local/go-toolchain/go/bin`.
 
 ## Install (from Yoga)
 
@@ -33,5 +33,10 @@ Private fork of Open Browser Use: the Brave extension and native messaging host 
 
 - The manifest `key` pins the extension id `pnbmoicbkopffjjgfgfglopechaiemkp`; without it the native host refuses it.
 - Brave must run with `--silent-debugger-extension-api` (brave-agent), or CDP calls show the debugging bar.
-- Never act on the user's visible tab; quiet actions only in agent tabs. Code has no comments except the two
-  that explain why agent groups stay collapsed and why tabs are detached at turn end.
+- Never act on the user's visible tab; quiet actions only in agent tabs.
+- No comments in code. A rare weird decision may stay as a comment that starts with `Why:` (agent groups stay
+  collapsed; tabs are detached at turn end). `scripts/comment-check/` is a vendored copy of
+  `~/.config/agent-setup/tools/comment-check`; update it with that folder's `install` script.
+- The relay never blocks on one client: each has an outbound queue and one writer. A full queue drops
+  notifications; a response waits at most `responseQueueTimeout`, then that client is closed. A blocking write
+  froze every agent when one client stopped reading screencast frames.

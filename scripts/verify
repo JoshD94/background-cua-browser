@@ -4,6 +4,15 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
 GO="${GO:-$(command -v go || echo "$HOME/.local/go-toolchain/go/bin/go")}"
 export GOTOOLCHAIN=local
+cache="${LINT_CACHE:-$HOME/.cache/swift-repo-lint}"
+modules="$HOME/.config/agent-setup/tools/comment-check/node_modules"
+if [ ! -f "$modules/typescript/package.json" ]; then
+  modules="$cache/typescript-5.9.3/node_modules"
+  [ -f "$modules/typescript/package.json" ] ||
+    npm install --prefix "${modules%/node_modules}" --no-audit --no-fund --loglevel=error typescript@5.9.3
+fi
+NODE_PATH="$modules" node scripts/comment-check/check.mjs --all
+uvx --quiet --from shellcheck-py==0.10.0.1 shellcheck -S warning scripts/verify scripts/joshd/*.sh
 unformatted="$("$(dirname "$GO")/gofmt" -l cmd internal)"
 [ -z "$unformatted" ] || { echo "gofmt: $unformatted" >&2; exit 1; }
 "$GO" vet ./...
