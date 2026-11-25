@@ -349,10 +349,31 @@ class BrowserBackend {
 
   async createTab(params) {
     const session = await this.requireSession(params);
-    const chromeTab = await createBackgroundTab();
+    const url = typeof params.url === "string" && params.url ? params.url : null;
+    const watch = url && params.wait ? watchTabLoad() : null;
+    const chromeTab = await createBackgroundTab(url);
     await this.ensureSessionGroup(session.sessionId, chromeTab.id, "agent");
     await this.setSessionActiveTab(session.sessionId, chromeTab.id);
-    return { ...toBrowserTab(chromeTab), active: true };
+    if (!watch) return { ...toBrowserTab(chromeTab), active: true };
+    const loaded = await watch.wait(chromeTab.id, timeoutFrom(params), null);
+    return { ...toBrowserTab(loaded.tab ?? chromeTab), active: true, status: loaded.tab?.status ?? "loading", loaded: loaded.complete };
+  }
+
+  async navigate(params) {
+    await this.requireSessionTab(params, "navigate");
+    const tabId = requireTabId(params, "navigate");
+    const url = requireNonEmptyString(params.url, "navigate requires url");
+    const before = await chrome.tabs.get(tabId);
+    const watch = watchTabLoad();
+    await chrome.tabs.update(tabId, { url });
+    const loaded = await watch.wait(tabId, timeoutFrom(params), before.url ?? null);
+    return { ...toBrowserTab(loaded.tab ?? before), status: loaded.tab?.status ?? "loading", loaded: loaded.complete };
+  }
+
+  async tabStatus(params) {
+    await this.requireSessionTab(params, "tabStatus");
+    const tab = await chrome.tabs.get(requireTabId(params, "tabStatus"));
+    return { ...toBrowserTab(tab), status: tab.status ?? null };
   }
 
   async getTabs(params) {
@@ -368,7 +389,12 @@ class BrowserBackend {
       .sort(compareLastAccessed)
       .slice(0, MAX_USER_TABS);
     const groupTitles = await readGroupTitles(tabs);
-    return tabs.map((tab) => toUserTab(tab, groupTitles));
+    const owners = new Map();
+    for (const groupId of new Set(tabs.map((tab) => tab.groupId).filter((id) => typeof id === "number" && id !== -1))) {
+      const owner = await this.store.findSessionByGroup(groupId);
+      if (owner) owners.set(groupId, owner.sessionId);
+    }
+    return tabs.map((tab) => ({ ...toUserTab(tab, groupTitles), ...(owners.has(tab.groupId) ? { sessionId: owners.get(tab.groupId) } : {}) }));
   }
 
   /**
@@ -1334,6 +1360,7 @@ function quietDomAction(action, selector, value, limit, guard) {
       ...(el.id ? { id: el.id } : {}),
       ...(el.name ? { name: el.name } : {}),
       ...(el.type ? { type: el.type } : {}),
+      ...(el.getAttribute("autocomplete") ? { autocomplete: el.getAttribute("autocomplete") } : {}),
       label: String(label).trim().slice(0, 120),
       ...(hasValue && !secret ? { value: el.value.slice(0, 200) } : {}),
       ...(hasValue && secret ? { filled: el.value.length > 0 } : {}),
@@ -1360,7 +1387,7 @@ function quietDomAction(action, selector, value, limit, guard) {
     const setter = Object.getOwnPropertyDescriptor(proto, "value")?.set;
     if (setter) setter.call(el, text); else el.value = text;
   };
-  const page = { url: location.href, title: document.title, visibility: document.visibilityState, hasFocus: document.hasFocus() };
+  const page = { url: location.href, title: document.title, visibility: document.visibilityState, hasFocus: document.hasFocus(), readyState: document.readyState };
   try {
     if (action === "snapshot") {
       return { ...page, elements: interactive().slice(0, limit).map(describe), text: document.body ? document.body.innerText.slice(0, 20000) : "" };
@@ -1450,10 +1477,46 @@ function optionalPositiveInteger(value, fallback, field) {
   return value;
 }
 
-async function createBackgroundTab() {
+function timeoutFrom(params) {
+  return typeof params.timeoutMs === "number" && params.timeoutMs > 0 ? Math.min(params.timeoutMs, 120000) : 15000;
+}
+
+function watchTabLoad() {
+  const seen = new Map();
+  const listener = (tabId, change) => {
+    const entry = seen.get(tabId) ?? { loading: false, complete: false };
+    if (change.status === "loading") { entry.loading = true; entry.complete = false; }
+    if (change.status === "complete" && entry.loading) entry.complete = true;
+    seen.set(tabId, entry);
+  };
+  chrome.tabs.onUpdated.addListener(listener);
+  return {
+    async wait(tabId, timeoutMs, previousUrl) {
+      const deadline = Date.now() + timeoutMs;
+      let tab = null;
+      try {
+        for (;;) {
+          tab = await chrome.tabs.get(tabId).catch(() => tab);
+          const entry = seen.get(tabId);
+          if (entry?.loading) {
+            if (entry.complete && tab?.status === "complete") return { tab, complete: true };
+          } else if (tab?.status === "complete" && tab.url && tab.url !== "about:blank" && tab.url !== previousUrl) {
+            return { tab, complete: true };
+          }
+          if (Date.now() >= deadline) return { tab, complete: false };
+          await new Promise((resolve) => setTimeout(resolve, 50));
+        }
+      } finally {
+        chrome.tabs.onUpdated.removeListener(listener);
+      }
+    }
+  };
+}
+
+async function createBackgroundTab(url = null) {
   const windowId = await chooseWindowId();
   if (typeof windowId === "number") {
-    const tab = await chrome.tabs.create({ active: false, url: "about:blank", windowId });
+    const tab = await chrome.tabs.create({ active: false, url: url ?? "about:blank", windowId });
     if (hasTabId(tab)) {
       return tab;
     }
@@ -1461,7 +1524,7 @@ async function createBackgroundTab() {
   const win = await chrome.windows.create({
     focused: false,
     type: "normal",
-    url: "about:blank"
+    url: url ?? "about:blank"
   });
   const tab = win.tabs?.find(hasTabId);
   if (!tab) {
