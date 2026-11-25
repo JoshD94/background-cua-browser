@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run on Yoga: build the native host for the Mac, stage the keyed extension,
+# Run on the remote host: build the native host for the Mac, stage the keyed extension,
 # and register the native host for Brave. Touches no browser window.
 set -euo pipefail
 repo="$(cd "$(dirname "$0")/../.." && pwd)"

@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # Background-tab proof on the Mac, with no visible window:
 # Chrome for Testing in --headless=new with the extension and native host,
-# driven only through the extension. Waits until Joshua has been idle >= 600 s.
+# driven only through the extension. Waits until the user has been idle >= 600 s.
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 case "${BROWSER:-cft}" in
-  cft) BIN="$HOME/Library/Caches/AgentHands/cft/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing" ;;
+  cft) BIN="$HOME/Library/Caches/open-browser-use/cft/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing" ;;
   brave) BIN="/Applications/Brave Browser.app/Contents/MacOS/Brave Browser" ;;
 esac
 EXT="$HOME/Library/Application Support/OpenBrowserUse/extension"
@@ -24,10 +24,10 @@ cleanup() {
 }
 trap cleanup EXIT
 
-idle_s() { "$HOME/.local/bin/mac-presence" status 2>/dev/null | sed -n 's/^idle=\([0-9]*\)s.*/\1/p'; }
+idle_s() { echo $(( $(/usr/sbin/ioreg -c IOHIDSystem -d 4 | sed -n 's/.*"HIDIdleTime" = \([0-9]*\).*/\1/p' | head -1) / 1000000000 )); }
 deadline=$(( $(date +%s) + ${WAIT_MIN:-25} * 60 ))
 until [ "$(idle_s || echo 0)" -ge 600 ]; do
-  [ "$(date +%s)" -ge "$deadline" ] && { echo "NOT_IDLE: Joshua stayed active; retry later"; exit 75; }
+  [ "$(date +%s)" -ge "$deadline" ] && { echo "NOT_IDLE: the user stayed active; retry later"; exit 75; }
   sleep 20
 done
 echo "idle=$(idle_s)s, starting"
@@ -38,7 +38,7 @@ cat > "$profile/NativeMessagingHosts/com.ifuryst.open_browser_use.extension.json
 JSON
 
 port=$(python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1])')
-python3 -m http.server "$port" --bind 127.0.0.1 --directory "$HOME/Library/Caches/AgentHands" >"$work/http.log" 2>&1 & pids+=($!)
+python3 -m http.server "$port" --bind 127.0.0.1 --directory "$HOME/Library/Caches/open-browser-use" >"$work/http.log" 2>&1 & pids+=($!)
 "$FOCUS" 120 >"$OUT/focus-watch.log" 2>&1 & pids+=($!)
 sleep 1
 started=$(date +%s)

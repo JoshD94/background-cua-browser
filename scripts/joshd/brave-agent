@@ -1,5 +1,5 @@
 #!/bin/zsh
-# brave-agent: run Joshua's Brave in agent mode.
+# brave-agent: run the user's Brave in agent mode.
 #   brave-agent open       what "Brave Agent.app" runs: bring Brave forward if it is already in agent
 #                          mode, start it in agent mode if it is closed, otherwise relaunch it
 #   brave-agent start      start Brave in agent mode only if it is not running (login item); never quits it

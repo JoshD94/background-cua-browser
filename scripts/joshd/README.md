@@ -13,7 +13,7 @@ Changes on this branch:
   `--silent-debugger-extension-api`.
 - `agent_tabs_mcp.py`: stdio MCP server `browser_tabs` over the SDK.
 - `brave-agent`: launcher that (re)starts Brave with `--silent-debugger-extension-api`.
-- `install-mac.sh` (run on Yoga), `stage-mac.sh`, and the headless proof
+- `install-mac.sh` (run on the remote host), `stage-mac.sh`, and the headless proof
   `run-all-headless.sh` / `headless-bg-test.sh` / `obu_drive.py` (Chrome for Testing and Brave,
   `--headless=new`, throwaway profiles, focus-watch check, waits for 600 s of user idle).
 

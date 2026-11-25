@@ -2,13 +2,13 @@
 """MCP stdio server over agent-tabs (Python 3.9+ stdlib only).
 
 Register on the Mac:  claude mcp add -s user browser_tabs -- python3 ~/.local/share/open-browser-use/agent_tabs_mcp.py
-From Yoga:            claude mcp add -s user browser_tabs -- ssh -o BatchMode=yes mac 'python3 ~/.local/share/open-browser-use/agent_tabs_mcp.py'
+From another host:          claude mcp add -s user browser_tabs -- ssh -o BatchMode=yes mac 'python3 ~/.local/share/open-browser-use/agent_tabs_mcp.py'
 """
 import base64, json, os, sys, tempfile, uuid
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from agent_tabs import Tabs, ObuError  # noqa: E402
 
-INSTRUCTIONS = """browser_tabs drives tabs in Joshua's Brave through an extension, in the background.
+INSTRUCTIONS = """browser_tabs drives tabs in the user's Brave through an extension, in the background.
 It never focuses Brave, never switches his tabs and never moves the pointer.
 - Start with user_tabs. Tabs with active=true are what he is looking at right now: read them freely, but only act
   on them when the task is about that page. Prefer open_tab: it opens a background tab in a collapsed agent group.
@@ -17,7 +17,7 @@ It never focuses Brave, never switches his tabs and never moves the pointer.
 - snapshot / read / fill / click / select / check use the quiet path (no debugger, no banner, isTrusted=false events).
   If a site ignores synthetic events, use fill/click with trusted=true (CDP input).
 - screenshot and record work on background tabs. Recording writes an mp4/webm on the Mac and returns its path.
-- Passwords, 2FA, payments, deleting, sending or posting need Joshua's explicit OK first."""
+- Passwords, 2FA, payments, deleting, sending or posting need the user's explicit OK first."""
 
 S = {"type": "string"}
 I = {"type": "integer"}
@@ -88,7 +88,7 @@ def run(name, a):
         os.unlink(path)
         return {"__image__": data}
     if name == "record":
-        out = os.path.expanduser(f"~/Library/Caches/AgentHands/recordings/tab-{tab}-{uuid.uuid4().hex[:6]}.mp4")
+        out = os.path.expanduser(f"~/Library/Caches/open-browser-use/recordings/tab-{tab}-{uuid.uuid4().hex[:6]}.mp4")
         os.makedirs(os.path.dirname(out), exist_ok=True)
         return t.record(tab, out, float(a.get("seconds", 5)))
     if name == "finalize":
