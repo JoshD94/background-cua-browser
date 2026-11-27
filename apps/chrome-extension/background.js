@@ -259,8 +259,8 @@ class BrowserBackend {
     const watch = url && params.wait ? watchTabLoad() : null;
     let chromeTab;
     try {
-      chromeTab = await createBackgroundTab(url, await this.sessionWindowId(session.sessionId));
-      await this.ensureSessionGroup(session.sessionId, chromeTab.id, "agent");
+      chromeTab = await editTabs(async () => createBackgroundTab(url, await this.sessionWindowId(session.sessionId)));
+      await editTabs(() => this.ensureSessionGroup(session.sessionId, chromeTab.id, "agent"));
     } catch (error) {
       watch?.stop();
       if (hasTabId(chromeTab)) await chrome.tabs.remove(chromeTab.id).catch(() => {});
@@ -320,13 +320,19 @@ class BrowserBackend {
     if (tab.url?.startsWith("chrome://")) {
       throw new Error(`Chrome internal tab ${tabId} cannot be claimed`);
     }
+    let origin = "user";
     if (typeof tab.groupId === "number" && tab.groupId !== -1) {
       const owner = await this.store.findSessionByGroup(tab.groupId);
       if (owner && owner.sessionId !== session.sessionId) {
-        throw new Error(`Tab ${tabId} is already part of browser session ${owner.sessionId}`);
+        if (params.takeOver !== owner.sessionId) {
+          throw new Error(`Tab ${tabId} is already part of browser session ${owner.sessionId}`);
+        }
+        origin = owner.session.tabOrigins?.[String(tabId)] === "agent" ? "agent" : "user";
+        delete owner.session.tabOrigins?.[String(tabId)];
+        await this.detachTab(tabId).catch(() => {});
       }
     }
-    await this.ensureSessionGroup(session.sessionId, tab.id, "user");
+    await editTabs(() => this.ensureSessionGroup(session.sessionId, tab.id, origin));
     await this.setSessionActiveTab(session.sessionId, tab.id);
     return { ...toBrowserTab(tab), active: true };
   }
@@ -387,11 +393,9 @@ class BrowserBackend {
       ...deliverableTabs,
       ...handoffTabs
     ]);
-    if (agentTabsToClose.length > 0) {
-      await chrome.tabs.remove(agentTabsToClose.length === 1 ? agentTabsToClose[0] : agentTabsToClose);
-    }
-    if (userTabsToRelease.length > 0 && chrome.tabs.ungroup) {
-      await chrome.tabs.ungroup(userTabsToRelease.length === 1 ? userTabsToRelease[0] : userTabsToRelease);
+    await Promise.allSettled(agentTabsToClose.map((tabId) => editTabs(() => chrome.tabs.remove(tabId))));
+    if (chrome.tabs.ungroup) {
+      await Promise.allSettled(userTabsToRelease.map((tabId) => editTabs(() => chrome.tabs.ungroup(tabId))));
     }
     if (deliverableTabs.length > 0) {
       await this.moveToDeliverables(deliverableTabs);
@@ -904,6 +908,17 @@ function watchTabLoad() {
       }
     }
   };
+}
+
+async function editTabs(fn, { attempts = 6, delayMs = 250 } = {}) {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await fn();
+    } catch (error) {
+      if (attempt >= attempts || !/cannot be edited right now/i.test(String(error?.message ?? error))) throw error;
+      await new Promise((resolve) => setTimeout(resolve, delayMs));
+    }
+  }
 }
 
 async function createBackgroundTab(url = null, preferredWindowId = null) {
