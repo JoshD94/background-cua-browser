@@ -7,7 +7,7 @@ const HEARTBEAT_ALARM_NAME = "open-browser-use-heartbeat";
 const DEFAULT_CDP_TIMEOUT_MS = 10_000;
 const MAX_USER_TABS = 1000;
 const AGENT_URL_TTL_MS = 120_000;
-const DEFAULT_FETCH_MAX_BYTES = 40 * 1024 * 1024;
+const DEFAULT_FETCH_MAX_BYTES = 45 * 1024 * 1024;
 const DEFAULT_SESSION_GROUP_TITLE = "Task - OBU";
 const DELIVERABLE_GROUP_TITLE = "✅ Open Browser Use";
 const LEGACY_SESSION_GROUP_TITLE_PATTERN = /^Open Browser Use [0-9a-f]{8}$/i;
@@ -224,12 +224,13 @@ class SessionStore {
     return null;
   }
 
-  async agentTabIds() {
+  async agentTabIds(tabs) {
     await this.ready;
     const ids = new Set();
     for (const session of Object.values(this.state.sessions)) {
-      for (const [tabId, origin] of Object.entries(session.tabOrigins ?? {})) {
-        if (origin === "agent") ids.add(Number(tabId));
+      if (typeof session.chromeGroupId !== "number") continue;
+      for (const tab of tabs) {
+        if (tab.groupId === session.chromeGroupId && session.tabOrigins?.[String(tab.id)] === "agent") ids.add(tab.id);
       }
     }
     return ids;
@@ -339,9 +340,12 @@ class BrowserBackend {
     };
     if (recent(item.url) || recent(item.finalUrl)) return true;
     if (!item.referrer) return false;
-    const agentIds = await this.store.agentTabIds();
+    const all = await chrome.tabs.query({});
+    const agentIds = await this.store.agentTabIds(all);
     const referrer = normalizeUrl(item.referrer);
-    const tabs = (await chrome.tabs.query({})).filter((tab) => normalizeUrl(tab.url ?? "") === referrer);
+    const originOnly = referrer === `${originOf(referrer)}/`;
+    const shows = (tab) => normalizeUrl(tab.url ?? "") === referrer || (originOnly && originOf(tab.url ?? "") === originOf(referrer));
+    const tabs = all.filter(shows);
     return tabs.some((tab) => agentIds.has(tab.id)) && !tabs.some((tab) => !agentIds.has(tab.id));
   }
 
@@ -371,7 +375,7 @@ class BrowserBackend {
   async fetchResource(params) {
     await this.requireSession(params);
     const url = requireNonEmptyString(params.url, "fetchResource requires url");
-    const maxBytes = optionalPositiveInteger(params.maxBytes, DEFAULT_FETCH_MAX_BYTES, "maxBytes");
+    const maxBytes = Math.min(optionalPositiveInteger(params.maxBytes, DEFAULT_FETCH_MAX_BYTES, "maxBytes"), DEFAULT_FETCH_MAX_BYTES);
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutFrom(params));
     try {
@@ -380,10 +384,7 @@ class BrowserBackend {
       if (Number.isFinite(declared) && declared > maxBytes) {
         throw new Error(`fetchResource: ${declared} bytes is over the ${maxBytes} byte limit`);
       }
-      const bytes = new Uint8Array(await response.arrayBuffer());
-      if (bytes.length > maxBytes) {
-        throw new Error(`fetchResource: ${bytes.length} bytes is over the ${maxBytes} byte limit`);
-      }
+      const bytes = await readCapped(response, maxBytes, controller);
       return {
         url,
         finalUrl: response.url,
@@ -895,6 +896,42 @@ function normalizeUrl(url) {
   } catch {
     return String(url);
   }
+}
+
+function originOf(url) {
+  try {
+    return new URL(url).origin;
+  } catch {
+    return null;
+  }
+}
+
+async function readCapped(response, maxBytes, controller) {
+  if (!response.body?.getReader) {
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    if (bytes.length > maxBytes) throw new Error(`fetchResource: ${bytes.length} bytes is over the ${maxBytes} byte limit`);
+    return bytes;
+  }
+  const reader = response.body.getReader();
+  const chunks = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.length;
+    if (total > maxBytes) {
+      controller.abort();
+      throw new Error(`fetchResource: the body is over the ${maxBytes} byte limit`);
+    }
+    chunks.push(value);
+  }
+  const bytes = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.length;
+  }
+  return bytes;
 }
 
 function contentDispositionName(header) {

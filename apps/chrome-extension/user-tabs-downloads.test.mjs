@@ -151,6 +151,23 @@ test("a download from a page only an agent tab shows is blocked; one the user al
   assert.equal(suggested, 1);
 });
 
+test("an origin-only referrer counts as the agent's when no user tab is on that site; a stale agent id outside the group does not", async () => {
+  const { b, state } = await backend();
+  const tab = await b.createTab(call("cua-1"));
+  state.tabs.get(tab.id).url = "https://agent-only.test/page/a";
+  userTab(state, { url: "https://user-site.test/page" });
+  let suggested = 0;
+  state.determining({ id: 20, url: "https://cdn.test/x.zip", referrer: "https://agent-only.test/" }, () => { suggested++; });
+  await settle();
+  assert.deepEqual(state.cancelled, [20]);
+  const reused = userTab(state, { url: "https://user-site.test/other" });
+  (await b.store.getSession("cua-old")).tabOrigins[String(reused)] = "agent";
+  state.determining({ id: 21, url: "https://cdn.test/y.zip", referrer: "https://user-site.test/other" }, () => { suggested++; });
+  await settle();
+  assert.deepEqual(state.cancelled, [20]);
+  assert.equal(suggested, 1);
+});
+
 test("fetchResource returns the bytes, type and file name without a browser download", async () => {
   const body = new TextEncoder().encode("Heading one\r\nLine, with: punctuation (x)");
   const { b } = await backend({
