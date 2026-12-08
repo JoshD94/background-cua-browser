@@ -8,7 +8,8 @@ Private fork of Open Browser Use: the Brave extension and native messaging host 
 - `apps/chrome-extension/`: MV3 extension. `background.js` speaks JSON-RPC to the native host and serves the
   methods cua calls: getInfo, getTabs, getUserTabs, createTab, navigate, tabStatus, quietAction (snapshot, read,
   fill, click, select, check through `chrome.scripting`, no debugger bar), claimUserTab, finalizeTabs, attach,
-  detach, executeCdp, turnEnded, reloadExtension. Agent tabs live in collapsed "Task - OBU" groups.
+  detach, executeCdp, cdpBatch (trusted input), fetchResource (cookie fetch, no download), turnEnded, reloadExtension.
+  Agent tabs live in collapsed "Task - OBU" groups; a claimed user tab is tracked in `claimedTabs`, never regrouped.
 - `cmd/open-browser-use/`: the native host binary: Brave launches it with the extension origin; `host` runs the
   same relay by hand; `install-manifest` writes the Brave and Chrome NativeMessagingHosts manifests (Brave on
   macOS reads Chrome's folder).
@@ -34,6 +35,8 @@ gofmt, go vet, go test, `node --check`, `bash -n`, whitespace, extension tests. 
 - The manifest `key` pins the extension id `pnbmoicbkopffjjgfgfglopechaiemkp`; without it the native host refuses it.
 - Brave must run with `--silent-debugger-extension-api` (brave-agent), or CDP calls show the debugging bar.
 - Never act on the user's visible tab; quiet actions only in agent tabs.
+- `downloads.onDeterminingFilename` cancels and erases downloads started by agent tabs before Brave can show a save
+  sheet on the user's window; `navigate`/`createTab` report them as `download` and cua fetches the file instead.
 - No comments in code. A rare weird decision may stay as a comment that starts with `Why:` (agent groups stay
   collapsed; tabs are detached at turn end). `scripts/comment-check/` is a vendored copy of
   `~/.config/agent-setup/tools/comment-check`; update it with that folder's `install` script.
