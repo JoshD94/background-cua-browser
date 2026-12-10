@@ -39,14 +39,15 @@ type Relay struct {
 
 	listener net.Listener
 
-	mu             sync.Mutex
-	clients        map[int64]*clientConn
-	pending        map[string]pendingRequest
-	sessionClients map[string]int
-	closing        atomic.Bool
-	nextID         atomic.Int64
-	nextReqID      atomic.Int64
-	writeMu        sync.Mutex
+	mu              sync.Mutex
+	sessionNotifyMu sync.Mutex
+	clients         map[int64]*clientConn
+	pending         map[string]pendingRequest
+	sessionClients  map[string]int
+	closing         atomic.Bool
+	nextID          atomic.Int64
+	nextReqID       atomic.Int64
+	writeMu         sync.Mutex
 }
 
 type clientConn struct {
@@ -199,6 +200,7 @@ func (r *Relay) acceptLoop(ctx context.Context) error {
 func (r *Relay) readClientLoop(client *clientConn) {
 	defer func() {
 		client.close()
+		r.sessionNotifyMu.Lock()
 		var disconnected []string
 		var active []string
 		r.mu.Lock()
@@ -230,6 +232,7 @@ func (r *Relay) readClientLoop(client *clientConn) {
 			}
 			r.notifyExtension("activeSessions", map[string]any{"session_ids": active})
 		}
+		r.sessionNotifyMu.Unlock()
 	}()
 
 	for {
@@ -262,6 +265,14 @@ func (r *Relay) readClientLoop(client *clientConn) {
 }
 
 func (r *Relay) trackClientSession(client *clientConn, sessionID string) {
+	r.mu.Lock()
+	_, alreadyTracked := client.sessions[sessionID]
+	r.mu.Unlock()
+	if alreadyTracked {
+		return
+	}
+	r.sessionNotifyMu.Lock()
+	defer r.sessionNotifyMu.Unlock()
 	var active []string
 	r.mu.Lock()
 	if _, exists := client.sessions[sessionID]; !exists {

@@ -306,6 +306,7 @@ class BrowserBackend {
     this.connectedSessions = new Set();
     this.disconnectTimers = new Map();
     this.lastUserActiveTabByWindow = new Map();
+    this.pendingCapturedPopups = new Set();
     chrome.downloads?.onDeterminingFilename?.addListener((item, suggest) => {
       void this.guardDownload(item, suggest);
       return true;
@@ -324,7 +325,22 @@ class BrowserBackend {
     chrome.tabs?.onRemoved?.addListener((tabId, removeInfo) => {
       void this.handleTabRemoved(tabId, removeInfo).catch(() => {});
     });
-    void this.store.ready.then(() => this.consolidateManagedGroups()).catch(() => {});
+    void this.store.ready
+      .then(() => Promise.all([this.seedActiveTabs(), this.consolidateManagedGroups()]))
+      .catch(() => {});
+  }
+
+  async seedActiveTabs() {
+    if (!chrome.tabs?.query) return;
+    const activeTabs = await chrome.tabs.query({ active: true }).catch(() => []);
+    for (const tab of activeTabs) {
+      if (!hasTabId(tab) || typeof tab.windowId !== "number") continue;
+      if (this.lastUserActiveTabByWindow.has(tab.windowId)) continue;
+      const owner = await this.store.findSessionByTab(tab.id);
+      if (owner?.session.tabOrigins?.[String(tab.id)] !== "agent") {
+        this.lastUserActiveTabByWindow.set(tab.windowId, tab.id);
+      }
+    }
   }
 
   withAdeGroupLock(fn) {
@@ -336,7 +352,9 @@ class BrowserBackend {
 
   async handleTabActivated({ tabId, windowId }) {
     if (!Number.isInteger(tabId) || !Number.isInteger(windowId)) return;
+    if (this.pendingCapturedPopups.has(tabId)) return;
     await this.store.ready;
+    if (this.pendingCapturedPopups.has(tabId)) return;
     const owner = await this.store.findSessionByTab(tabId);
     const isAgent = owner?.session.tabOrigins?.[String(tabId)] === "agent";
     if (!isAgent) {
@@ -346,17 +364,27 @@ class BrowserBackend {
 
   async handleTabCreated(tab) {
     if (!hasTabId(tab) || typeof tab.openerTabId !== "number") return;
-    await this.store.ready;
-    const owner = await this.store.findSessionByTab(tab.openerTabId);
-    if (!owner || owner.session.tabOrigins?.[String(tab.openerTabId)] !== "agent") return;
-    const opener = await chrome.tabs.get(tab.openerTabId).catch(() => null);
-    if (!opener || opener.active) return;
-    await editTabs(() => this.ensureSessionGroup(owner.sessionId, tab.id, "agent")).catch(() => {});
-    if (tab.active && typeof tab.windowId === "number") {
-      const previous = this.lastUserActiveTabByWindow.get(tab.windowId);
-      if (typeof previous === "number" && previous !== tab.id) {
-        await chrome.tabs.update(previous, { active: true }).catch(() => {});
+    this.pendingCapturedPopups.add(tab.id);
+    try {
+      await this.store.ready;
+      const owner = await this.store.findSessionByTab(tab.openerTabId);
+      const fromAgent = owner && owner.session.tabOrigins?.[String(tab.openerTabId)] === "agent";
+      const opener = fromAgent ? await chrome.tabs.get(tab.openerTabId).catch(() => null) : null;
+      if (!fromAgent || !opener || opener.active) {
+        if (tab.active && typeof tab.windowId === "number") {
+          this.lastUserActiveTabByWindow.set(tab.windowId, tab.id);
+        }
+        return;
       }
+      if (tab.active && typeof tab.windowId === "number") {
+        const previous = this.lastUserActiveTabByWindow.get(tab.windowId);
+        if (typeof previous === "number" && previous !== tab.id) {
+          await chrome.tabs.update(previous, { active: true }).catch(() => {});
+        }
+      }
+      await editTabs(() => this.ensureSessionGroup(owner.sessionId, tab.id, "agent")).catch(() => {});
+    } finally {
+      this.pendingCapturedPopups.delete(tab.id);
     }
   }
 
@@ -476,6 +504,7 @@ class BrowserBackend {
 
   async cleanupSession(sessionId) {
     await this.store.ready;
+    if (this.connectedSessions.has(sessionId)) return 0;
     const session = this.store.state.sessions[sessionId];
     if (!session) return 0;
     const tabs = await this.getSessionTabs(sessionId);
@@ -1038,13 +1067,14 @@ class BrowserBackend {
             managedGroups.reduce((min, g) => (g.id < min.id ? g : min), managedGroups[0]);
           primaryGroupId = preferred.id;
           for (const group of managedGroups) {
-            if (group.id === primaryGroupId) continue;
+            const isLegacyDeliverable = group.title === "✅ Open Browser Use";
+            if (group.id === primaryGroupId && !isLegacyDeliverable) continue;
             const dupTabs = await chrome.tabs.query({ groupId: group.id }).catch(() => []);
             const dupTabIds = dupTabs.filter(hasTabId).map((t) => t.id);
-            if (group.title === "✅ Open Browser Use" && dupTabIds.length > 0) {
+            if (isLegacyDeliverable && dupTabIds.length > 0) {
               this.store.markDeliverable(dupTabIds);
             }
-            if (dupTabIds.length > 0) {
+            if (group.id !== primaryGroupId && dupTabIds.length > 0) {
               await chrome.tabs.group({ groupId: primaryGroupId, tabIds: dupTabIds }).catch(() => {});
             }
           }
@@ -1056,7 +1086,8 @@ class BrowserBackend {
         if (typeof primaryGroupId === "number") {
           try {
             await chrome.tabs.group({ groupId: primaryGroupId, tabIds: windowTabIds });
-          } catch {
+          } catch (err) {
+            if (/cannot be edited right now/i.test(String(err?.message ?? err))) throw err;
             primaryGroupId = null;
           }
         }

@@ -69,6 +69,7 @@ function createRichChromeFake({ windows = [{ id: 1, focused: true, type: "normal
       async query(filter = {}) {
         return [...state.tabs.values()]
           .filter((t) => typeof filter.groupId !== "number" || t.groupId === filter.groupId)
+          .filter((t) => typeof filter.active !== "boolean" || t.active === filter.active)
           .map((t) => ({ ...t }));
       },
       async update(id, patch = {}) {
@@ -274,25 +275,45 @@ test("focus-steal guards refuse Page.bringToFront, Target.activateTarget, and cr
   assert.equal(empty.state.windowCreateCalls, 0);
 });
 
-test("popup spawned from an inactive agent tab is captured into ADE and restores the user's active tab", async () => {
+test("popup spawned from an inactive agent tab is captured into ADE, keeps ADE collapsed, and restores the user's active tab even when onActivated fires immediately", async () => {
   const { backend, state } = await boot();
   state.tabs.set(700, { id: 700, windowId: 1, groupId: -1, url: "https://gmail.test/", active: true });
-  for (const fn of state.onActivated) fn({ tabId: 700, windowId: 1 });
-  await new Promise((r) => setTimeout(r, 10));
+  await backend.seedActiveTabs();
 
   const agentTab = await backend.createTab(call("cua-1", { url: "https://app.test/" }));
   const popup = { id: 701, windowId: 1, groupId: -1, url: "https://popup.test/", active: true, openerTabId: agentTab.id };
   state.tabs.get(700).active = false;
   state.tabs.set(701, popup);
   for (const fn of state.onCreated) fn({ ...popup });
+  for (const fn of state.onActivated) fn({ tabId: 701, windowId: 1 });
   await new Promise((r) => setTimeout(r, 25));
 
   const ade = [...state.groups.values()].find((g) => g.title === "ADE");
   assert.equal(state.tabs.get(701).groupId, ade.id, "popup must be captured into ADE");
   assert.equal(state.tabs.get(700).active, true, "user's active tab must be restored");
   assert.equal(state.tabs.get(701).active, false);
+  assert.equal(ade.collapsed, true, "ADE group must remain collapsed after restoring user tab");
   await backend.finalizeTabs(call("cua-1", { keep: [] }));
   assert.equal(state.tabs.has(701), false, "captured popup closes on session finalize");
+});
+
+test("cleanupSession refuses to close tabs when session is still in connectedSessions", async () => {
+  const { backend, state } = await boot();
+  const tab = await backend.createTab(call("cua-live", { url: "https://live.test/" }));
+  await backend.activeSessions({ session_ids: ["cua-live"] });
+  const closed = await backend.cleanupSession("cua-live");
+  assert.equal(closed, 0);
+  assert.equal(state.tabs.has(tab.id), true);
+});
+
+test("sole legacy deliverable group preserves deliverable flag when adopted by ensureAdeGroup", async () => {
+  const { backend, state } = await boot();
+  state.groups.set(70, { id: 70, windowId: 1, title: "✅ Open Browser Use", color: "green", collapsed: false });
+  state.tabs.set(701, { id: 701, windowId: 1, groupId: 70, url: "https://deliver.test/", active: false });
+  const tab = await backend.createTab(call("cua-1", { url: "https://work.test/" }));
+  assert.equal(state.tabs.get(tab.id).groupId, 70);
+  assert.equal(state.groups.get(70).title, "ADE");
+  assert.equal(backend.store.isDeliverable(701), true);
 });
 
 test("sessionDisconnected cleans up non-deliverable agent tabs after grace and respects reconnects and other sessions", async () => {

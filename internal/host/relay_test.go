@@ -482,3 +482,91 @@ func TestRelayNotifiesExtensionOnClientSessionDisconnect(t *testing.T) {
 		t.Fatal("relay did not stop")
 	}
 }
+
+func TestRelayOrdersSessionNotificationsUnderConcurrentReconnect(t *testing.T) {
+	hostToExtensionReader, hostToExtensionWriter := net.Pipe()
+	defer hostToExtensionReader.Close()
+	defer hostToExtensionWriter.Close()
+	extensionToHostReader, extensionToHostWriter := net.Pipe()
+	defer extensionToHostReader.Close()
+	defer extensionToHostWriter.Close()
+
+	socketDir := shortSocketDir(t)
+	socketPath := filepath.Join(socketDir, "obu.sock")
+	relay := NewRelay(Config{SocketDir: socketDir, SocketPath: socketPath}, extensionToHostReader, hostToExtensionWriter)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	errCh := make(chan error, 1)
+	go func() { errCh <- relay.Serve(ctx) }()
+	waitForSocket(t, socketPath)
+
+	var lastActive []string
+	var lastActiveMu sync.Mutex
+	activeCh := make(chan []string, 64)
+	go func() {
+		for {
+			var msg map[string]any
+			if err := wire.ReadJSON(hostToExtensionReader, &msg); err != nil {
+				return
+			}
+			if msg["method"] == "activeSessions" {
+				raw, _ := msg["params"].(map[string]any)["session_ids"].([]any)
+				ids := make([]string, 0, len(raw))
+				for _, v := range raw {
+					if s, ok := v.(string); ok {
+						ids = append(ids, s)
+					}
+				}
+				lastActiveMu.Lock()
+				lastActive = ids
+				lastActiveMu.Unlock()
+				select {
+				case activeCh <- ids:
+				default:
+				}
+			}
+		}
+	}()
+
+	var prev net.Conn
+	for i := 0; i < 8; i++ {
+		next, err := net.Dial("unix", socketPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := wire.WriteJSON(next, map[string]any{
+			"jsonrpc": "2.0",
+			"id":      i + 1,
+			"method":  "getTabs",
+			"params":  map[string]any{"session_id": "cua-race", "turn_id": "t1"},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if prev != nil {
+			_ = prev.Close()
+		}
+		prev = next
+	}
+	time.Sleep(100 * time.Millisecond)
+	lastActiveMu.Lock()
+	got := append([]string(nil), lastActive...)
+	lastActiveMu.Unlock()
+	if len(got) != 1 || got[0] != "cua-race" {
+		t.Fatalf("expected final activeSessions to contain cua-race while last client is connected, got %#v", got)
+	}
+	_ = prev.Close()
+
+	deadline := time.After(2 * time.Second)
+	for {
+		select {
+		case ids := <-activeCh:
+			if len(ids) == 0 {
+				cancel()
+				<-errCh
+				return
+			}
+		case <-deadline:
+			t.Fatal("timed out waiting for empty activeSessions after final client closed")
+		}
+	}
+}
