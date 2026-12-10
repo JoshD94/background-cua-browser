@@ -9,7 +9,7 @@ Private fork of Open Browser Use: the Brave extension and native messaging host 
   methods cua calls: getInfo, getTabs, getUserTabs, createTab, navigate, tabStatus, quietAction (snapshot, read,
   fill, click, select, check through `chrome.scripting`, no debugger bar), claimUserTab, finalizeTabs, attach,
   detach, executeCdp, cdpBatch (trusted input), fetchResource (cookie fetch, no download), turnEnded, reloadExtension.
-  Agent tabs live in collapsed "Task - OBU" groups; a claimed user tab is tracked in `claimedTabs`, never regrouped.
+  Agent tabs live in one shared collapsed "ADE" group per window (deliverables stay in "ADE" expanded); a claimed user tab is tracked in `claimedTabs`, never regrouped. Client disconnects close non-deliverable agent tabs via `sessionDisconnected`, and heartbeat sweeps orphaned tabs.
 - `cmd/open-browser-use/`: the native host binary: Brave launches it with the extension origin; `host` runs the
   same relay by hand; `install-manifest` writes the Brave and Chrome NativeMessagingHosts manifests (Brave on
   macOS reads Chrome's folder).

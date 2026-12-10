@@ -18,7 +18,7 @@ function fakeChrome() {
       async query(filter = {}) { return [...state.tabs.values()].filter((t) => typeof filter.groupId !== "number" || t.groupId === filter.groupId).map((t) => ({ ...t })); },
       async create({ windowId, url }) { const id = state.nextTabId++; state.tabs.set(id, { id, windowId, groupId: -1, url, status: "complete" }); return { ...state.tabs.get(id) }; },
       async remove(id) { state.tabs.delete(id); prune(); },
-      async update(id) { return { ...state.tabs.get(id) }; },
+      async update(id, patch = {}) { Object.assign(state.tabs.get(id), patch, patch?.url ? { status: "loading" } : {}); return { ...state.tabs.get(id) }; },
       async group({ groupId, tabIds, createProperties }) {
         let gid = groupId;
         if (typeof gid !== "number") { gid = state.nextGroupId++; state.groups.set(gid, { id: gid, windowId: createProperties?.windowId ?? 1 }); }

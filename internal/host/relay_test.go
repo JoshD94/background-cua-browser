@@ -364,3 +364,121 @@ func TestRelaySlowClientDoesNotBlockOthers(t *testing.T) {
 		}
 	}
 }
+
+func TestRelayNotifiesExtensionOnClientSessionDisconnect(t *testing.T) {
+	hostToExtensionReader, hostToExtensionWriter := net.Pipe()
+	defer hostToExtensionReader.Close()
+	defer hostToExtensionWriter.Close()
+	extensionToHostReader, extensionToHostWriter := net.Pipe()
+	defer extensionToHostReader.Close()
+	defer extensionToHostWriter.Close()
+
+	socketDir := shortSocketDir(t)
+	socketPath := filepath.Join(socketDir, "obu.sock")
+	relay := NewRelay(Config{SocketDir: socketDir, SocketPath: socketPath}, extensionToHostReader, hostToExtensionWriter)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	errCh := make(chan error, 1)
+	go func() { errCh <- relay.Serve(ctx) }()
+	waitForSocket(t, socketPath)
+
+	extMsgs := make(chan map[string]any, 16)
+	go func() {
+		for {
+			var msg map[string]any
+			if err := wire.ReadJSON(hostToExtensionReader, &msg); err != nil {
+				return
+			}
+			extMsgs <- msg
+		}
+	}()
+
+	clientA, err := net.Dial("unix", socketPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clientB, err := net.Dial("unix", socketPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer clientB.Close()
+
+	if err := wire.WriteJSON(clientA, map[string]any{
+		"jsonrpc": "2.0",
+		"id":      1,
+		"method":  "createTab",
+		"params":  map[string]any{"session_id": "cua-42", "turn_id": "t1"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := wire.WriteJSON(clientB, map[string]any{
+		"jsonrpc": "2.0",
+		"id":      2,
+		"method":  "getTabs",
+		"params":  map[string]any{"session_id": "cua-42", "turn_id": "t1"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	waitForMethod := func(want string) map[string]any {
+		t.Helper()
+		deadline := time.After(2 * time.Second)
+		for {
+			select {
+			case msg := <-extMsgs:
+				if msg["method"] == want {
+					return msg
+				}
+			case <-deadline:
+				t.Fatalf("timed out waiting for %s", want)
+			}
+		}
+	}
+
+	seen := map[string]map[string]any{}
+	deadline := time.After(2 * time.Second)
+	for len(seen) < 3 {
+		select {
+		case msg := <-extMsgs:
+			if m, ok := msg["method"].(string); ok {
+				seen[m] = msg
+			}
+		case <-deadline:
+			t.Fatalf("timed out waiting for initial messages, got %#v", seen)
+		}
+	}
+	activeMsg := seen["activeSessions"]
+	if activeMsg == nil {
+		t.Fatalf("missing activeSessions in %#v", seen)
+	}
+	ids, _ := activeMsg["params"].(map[string]any)["session_ids"].([]any)
+	if len(ids) != 1 || ids[0] != "cua-42" {
+		t.Fatalf("expected activeSessions [cua-42], got %#v", activeMsg)
+	}
+
+	_ = clientA.Close()
+	select {
+	case msg := <-extMsgs:
+		if msg["method"] == "sessionDisconnected" {
+			t.Fatalf("unexpected sessionDisconnected while second connection is open: %#v", msg)
+		}
+	case <-time.After(150 * time.Millisecond):
+	}
+
+	_ = clientB.Close()
+	disc := waitForMethod("sessionDisconnected")
+	if disc["params"].(map[string]any)["session_id"] != "cua-42" {
+		t.Fatalf("expected sessionDisconnected for cua-42, got %#v", disc)
+	}
+	afterActive := waitForMethod("activeSessions")
+	if afterIDs, _ := afterActive["params"].(map[string]any)["session_ids"].([]any); len(afterIDs) != 0 {
+		t.Fatalf("expected empty activeSessions after disconnect, got %#v", afterActive)
+	}
+
+	cancel()
+	select {
+	case <-errCh:
+	case <-time.After(time.Second):
+		t.Fatal("relay did not stop")
+	}
+}

@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const BG_PATH = path.join(HERE, "background.js");
-const DELIVERABLE_TITLE = "✅ Open Browser Use";
+const ADE_TITLE = "ADE";
 
 function createChromeFake() {
   const state = {
@@ -136,9 +136,9 @@ function createChromeFake() {
     state.tabs.set(id, { id, windowId, groupId });
     return id;
   }
-  function createGroup({ windowId = 1, title = DELIVERABLE_TITLE } = {}) {
+  function createGroup({ windowId = 1, title = ADE_TITLE } = {}) {
     const id = state.nextGroupId++;
-    state.groups.set(id, { id, windowId, title, color: "green", collapsed: false });
+    state.groups.set(id, { id, windowId, title, color: "blue", collapsed: false });
     return id;
   }
   function setTabGroup(tabId, groupId) {
@@ -165,7 +165,7 @@ globalThis.__obu_export = (name, value) => { globalThis[name] = value; };
   const exporter = `
 __obu_export("SessionStore", SessionStore);
 __obu_export("BrowserBackend", BrowserBackend);
-__obu_export("DELIVERABLE_GROUP_TITLE", DELIVERABLE_GROUP_TITLE);
+__obu_export("ADE_GROUP_TITLE", ADE_GROUP_TITLE);
 `;
   const context = vm.createContext({
     chrome: chromeFake,
@@ -190,7 +190,7 @@ __obu_export("DELIVERABLE_GROUP_TITLE", DELIVERABLE_GROUP_TITLE);
   return {
     SessionStore: context.SessionStore,
     BrowserBackend: context.BrowserBackend,
-    DELIVERABLE_GROUP_TITLE: context.DELIVERABLE_GROUP_TITLE
+    ADE_GROUP_TITLE: context.ADE_GROUP_TITLE
   };
 }
 
@@ -211,18 +211,19 @@ async function run() {
     const { controller, store } = makeController(SessionStore, BrowserBackend);
     await store.ready;
 
-    const existingGroupId = helpers.createGroup({ windowId: 1, title: DELIVERABLE_TITLE });
+    const existingGroupId = helpers.createGroup({ windowId: 1, title: ADE_TITLE });
     const restoredTab = helpers.createTab({ windowId: 1, groupId: existingGroupId });
     const newTab = helpers.createTab({ windowId: 1, groupId: -1 });
 
     await controller.moveToDeliverables([newTab]);
 
-    const groups = helpers.listGroupsByTitle(DELIVERABLE_TITLE, 1);
-    assert.equal(groups.length, 1, `expected 1 deliverable group, got ${groups.length}`);
+    const groups = helpers.listGroupsByTitle(ADE_TITLE, 1);
+    assert.equal(groups.length, 1, `expected 1 ADE group, got ${groups.length}`);
     assert.equal(groups[0].id, existingGroupId, "should reuse existing group, not create a new one");
+    assert.equal(groups[0].collapsed, false, "deliverable keeps ADE expanded");
     const members = helpers.tabsInGroup(existingGroupId).sort();
     assert.deepEqual(members.sort(), [restoredTab, newTab].sort(), "new tab should be added to the existing group");
-    console.log("test 1 ok: reused existing deliverable group");
+    console.log("test 1 ok: reused existing ADE group");
   }
 
   {
@@ -231,20 +232,20 @@ async function run() {
     const { controller, store } = makeController(SessionStore, BrowserBackend);
     await store.ready;
 
-    const groupA = helpers.createGroup({ windowId: 1, title: DELIVERABLE_TITLE });
-    const groupB = helpers.createGroup({ windowId: 1, title: DELIVERABLE_TITLE });
+    const groupA = helpers.createGroup({ windowId: 1, title: "✅ Open Browser Use" });
+    const groupB = helpers.createGroup({ windowId: 1, title: "Task - OBU" });
     const tabA = helpers.createTab({ windowId: 1, groupId: groupA });
     const tabB = helpers.createTab({ windowId: 1, groupId: groupB });
     const newTab = helpers.createTab({ windowId: 1, groupId: -1 });
 
     await controller.moveToDeliverables([newTab]);
 
-    const groups = helpers.listGroupsByTitle(DELIVERABLE_TITLE, 1);
-    assert.equal(groups.length, 1, `expected groups to be merged to 1, got ${groups.length}`);
+    const groups = helpers.listGroupsByTitle(ADE_TITLE, 1);
+    assert.equal(groups.length, 1, `expected groups to be merged to 1 ADE group, got ${groups.length}`);
     const survivor = groups[0].id;
     const members = helpers.tabsInGroup(survivor).sort();
-    assert.deepEqual(members.sort(), [tabA, tabB, newTab].sort(), "all tabs should land in the merged group");
-    console.log("test 2 ok: merged duplicate deliverable groups");
+    assert.deepEqual(members.sort(), [tabA, tabB, newTab].sort(), "all tabs should land in the merged ADE group");
+    console.log("test 2 ok: merged legacy groups into single ADE group");
   }
 
   {
@@ -256,10 +257,10 @@ async function run() {
     const tab = helpers.createTab({ windowId: 1, groupId: -1 });
     await controller.moveToDeliverables([tab]);
 
-    const groups = helpers.listGroupsByTitle(DELIVERABLE_TITLE, 1);
-    assert.equal(groups.length, 1, `expected 1 newly-created deliverable group, got ${groups.length}`);
+    const groups = helpers.listGroupsByTitle(ADE_TITLE, 1);
+    assert.equal(groups.length, 1, `expected 1 newly-created ADE group, got ${groups.length}`);
     assert.deepEqual(helpers.tabsInGroup(groups[0].id), [tab]);
-    console.log("test 3 ok: created new deliverable group when none existed");
+    console.log("test 3 ok: created new ADE group when none existed");
   }
 
   {
@@ -268,14 +269,14 @@ async function run() {
     const { controller, store } = makeController(SessionStore, BrowserBackend);
     await store.ready;
 
-    const win1Group = helpers.createGroup({ windowId: 1, title: DELIVERABLE_TITLE });
+    const win1Group = helpers.createGroup({ windowId: 1, title: ADE_TITLE });
     helpers.createTab({ windowId: 1, groupId: win1Group });
     const tab2 = helpers.createTab({ windowId: 2, groupId: -1 });
 
     await controller.moveToDeliverables([tab2]);
 
-    const win1Groups = helpers.listGroupsByTitle(DELIVERABLE_TITLE, 1);
-    const win2Groups = helpers.listGroupsByTitle(DELIVERABLE_TITLE, 2);
+    const win1Groups = helpers.listGroupsByTitle(ADE_TITLE, 1);
+    const win2Groups = helpers.listGroupsByTitle(ADE_TITLE, 2);
     assert.equal(win1Groups.length, 1, "window 1 should still have exactly 1 group");
     assert.equal(win2Groups.length, 1, "window 2 should have its own new group");
     assert.notEqual(win1Groups[0].id, win2Groups[0].id, "windows must have distinct group ids");

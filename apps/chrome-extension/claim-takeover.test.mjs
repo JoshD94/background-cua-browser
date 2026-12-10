@@ -60,8 +60,8 @@ test("a tab held by a dead session is taken over only when the caller names that
   await assert.rejects(b.claimUserTab(call("cua-2", { tabId: tab.id })), /already part of browser session cua-1/);
   await assert.rejects(b.claimUserTab(call("cua-2", { tabId: tab.id, takeOver: "cua-9" })), /already part of browser session cua-1/);
   await b.claimUserTab(call("cua-2", { tabId: tab.id, takeOver: "cua-1" }));
-  assert.deepEqual((await b.getTabs(call("cua-2"))).map((t) => t.id), [tab.id]);
-  assert.deepEqual(await b.getTabs(call("cua-1")), []);
+  assert.deepEqual([...(await b.getTabs(call("cua-2"))).map((t) => t.id)], [tab.id]);
+  assert.deepEqual([...(await b.getTabs(call("cua-1")))], []);
   await b.finalizeTabs(call("cua-2", { keep: [] }));
   assert.equal(state.tabs.has(tab.id), false, "an agent tab taken over is still an agent tab and closes at finalize");
 });

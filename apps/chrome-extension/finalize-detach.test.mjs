@@ -168,9 +168,10 @@ async function loadBackground(bgSource, chromeFake) {
 
 async function seedSession(backend, chrome, { sessionId, groupId, tabOrigins, activeTabId, attached }) {
   const sessionState = await backend.store.getSession(sessionId);
-  sessionState.chromeGroupId = groupId;
+  sessionState.agentTabs = Object.keys(tabOrigins).map(Number);
   sessionState.tabOrigins = { ...tabOrigins };
   sessionState.activeTabId = activeTabId;
+  backend.store.state.adeGroupIds["1"] = groupId;
   await backend.store.save();
   for (const tabId of attached) {
     backend.attachedTabs.add(tabId);
