@@ -39,17 +39,21 @@ type Relay struct {
 
 	listener net.Listener
 
-	mu        sync.Mutex
-	clients   map[int64]*clientConn
-	pending   map[string]pendingRequest
-	nextID    atomic.Int64
-	nextReqID atomic.Int64
-	writeMu   sync.Mutex
+	mu              sync.Mutex
+	sessionNotifyMu sync.Mutex
+	clients         map[int64]*clientConn
+	pending         map[string]pendingRequest
+	sessionClients  map[string]int
+	closing         atomic.Bool
+	nextID          atomic.Int64
+	nextReqID       atomic.Int64
+	writeMu         sync.Mutex
 }
 
 type clientConn struct {
-	id   int64
-	conn net.Conn
+	id       int64
+	conn     net.Conn
+	sessions map[string]struct{}
 
 	out       chan []byte
 	done      chan struct{}
@@ -63,7 +67,7 @@ const (
 )
 
 func newClientConn(id int64, conn net.Conn) *clientConn {
-	c := &clientConn{id: id, conn: conn, out: make(chan []byte, clientQueueSize), done: make(chan struct{})}
+	c := &clientConn{id: id, conn: conn, sessions: make(map[string]struct{}), out: make(chan []byte, clientQueueSize), done: make(chan struct{})}
 	go c.writeLoop()
 	return c
 }
@@ -115,12 +119,13 @@ func NewRelay(config Config, stdin io.Reader, stdout io.Writer) *Relay {
 		logger = slog.New(slog.NewTextHandler(os.Stderr, nil))
 	}
 	return &Relay{
-		config:  config,
-		logger:  logger,
-		stdin:   stdin,
-		stdout:  stdout,
-		clients: make(map[int64]*clientConn),
-		pending: make(map[string]pendingRequest),
+		config:         config,
+		logger:         logger,
+		stdin:          stdin,
+		stdout:         stdout,
+		clients:        make(map[int64]*clientConn),
+		pending:        make(map[string]pendingRequest),
+		sessionClients: make(map[string]int),
 	}
 }
 
@@ -157,11 +162,13 @@ func (r *Relay) Serve(ctx context.Context) error {
 	go func() { errCh <- r.readExtensionLoop() }()
 	go func() {
 		<-ctx.Done()
+		r.closing.Store(true)
 		_ = listener.Close()
 		r.closeClients()
 	}()
 
 	err = <-errCh
+	r.closing.Store(true)
 	_ = listener.Close()
 	_ = os.Remove(socketPath)
 	_ = RemoveActiveSocketRecord(r.config.SocketDir, socketPath)
@@ -193,6 +200,9 @@ func (r *Relay) acceptLoop(ctx context.Context) error {
 func (r *Relay) readClientLoop(client *clientConn) {
 	defer func() {
 		client.close()
+		r.sessionNotifyMu.Lock()
+		var disconnected []string
+		var active []string
 		r.mu.Lock()
 		delete(r.clients, client.id)
 		for requestID, pending := range r.pending {
@@ -200,7 +210,29 @@ func (r *Relay) readClientLoop(client *clientConn) {
 				delete(r.pending, requestID)
 			}
 		}
+		for sessionID := range client.sessions {
+			count := r.sessionClients[sessionID] - 1
+			if count <= 0 {
+				delete(r.sessionClients, sessionID)
+				disconnected = append(disconnected, sessionID)
+			} else {
+				r.sessionClients[sessionID] = count
+			}
+		}
+		if len(disconnected) > 0 {
+			active = make([]string, 0, len(r.sessionClients))
+			for sessionID := range r.sessionClients {
+				active = append(active, sessionID)
+			}
+		}
 		r.mu.Unlock()
+		if !r.closing.Load() && len(disconnected) > 0 {
+			for _, sessionID := range disconnected {
+				r.notifyExtension("sessionDisconnected", map[string]any{"session_id": sessionID})
+			}
+			r.notifyExtension("activeSessions", map[string]any{"session_ids": active})
+		}
+		r.sessionNotifyMu.Unlock()
 	}()
 
 	for {
@@ -208,10 +240,13 @@ func (r *Relay) readClientLoop(client *clientConn) {
 		if err != nil {
 			return
 		}
-		forwarded, hostID, originalID, err := r.rewriteClientRequest(payload)
+		forwarded, hostID, originalID, sessionID, err := r.rewriteClientRequest(payload)
 		if err != nil {
 			r.writeClientError(client, nil, err)
 			continue
+		}
+		if sessionID != "" {
+			r.trackClientSession(client, sessionID)
 		}
 		if hostID != "" {
 			r.mu.Lock()
@@ -229,6 +264,45 @@ func (r *Relay) readClientLoop(client *clientConn) {
 	}
 }
 
+func (r *Relay) trackClientSession(client *clientConn, sessionID string) {
+	r.mu.Lock()
+	_, alreadyTracked := client.sessions[sessionID]
+	r.mu.Unlock()
+	if alreadyTracked {
+		return
+	}
+	r.sessionNotifyMu.Lock()
+	defer r.sessionNotifyMu.Unlock()
+	var active []string
+	r.mu.Lock()
+	if _, exists := client.sessions[sessionID]; !exists {
+		client.sessions[sessionID] = struct{}{}
+		r.sessionClients[sessionID]++
+		if r.sessionClients[sessionID] == 1 {
+			active = make([]string, 0, len(r.sessionClients))
+			for id := range r.sessionClients {
+				active = append(active, id)
+			}
+		}
+	}
+	r.mu.Unlock()
+	if active != nil && !r.closing.Load() {
+		r.notifyExtension("activeSessions", map[string]any{"session_ids": active})
+	}
+}
+
+func (r *Relay) notifyExtension(method string, params map[string]any) {
+	payload, err := json.Marshal(map[string]any{
+		"jsonrpc": "2.0",
+		"method":  method,
+		"params":  params,
+	})
+	if err != nil {
+		return
+	}
+	_ = r.writeExtension(payload)
+}
+
 func (r *Relay) readExtensionLoop() error {
 	for {
 		payload, err := wire.ReadFrame(r.stdin, wire.DefaultMaxFrame)
@@ -241,19 +315,25 @@ func (r *Relay) readExtensionLoop() error {
 	}
 }
 
-func (r *Relay) rewriteClientRequest(payload []byte) ([]byte, string, any, error) {
+func (r *Relay) rewriteClientRequest(payload []byte) ([]byte, string, any, string, error) {
 	var message map[string]any
 	if err := json.Unmarshal(payload, &message); err != nil {
-		return nil, "", nil, err
+		return nil, "", nil, "", err
+	}
+	var sessionID string
+	if params, ok := message["params"].(map[string]any); ok {
+		if raw, ok := params["session_id"].(string); ok {
+			sessionID = raw
+		}
 	}
 	id, hasID := message["id"]
 	if !hasID {
-		return payload, "", nil, nil
+		return payload, "", nil, sessionID, nil
 	}
 	hostID := "obu:" + strconv.FormatInt(r.nextReqID.Add(1), 10)
 	message["id"] = hostID
 	forwarded, err := json.Marshal(message)
-	return forwarded, hostID, id, err
+	return forwarded, hostID, id, sessionID, err
 }
 
 func (r *Relay) dispatchExtensionPayload(payload []byte) error {
