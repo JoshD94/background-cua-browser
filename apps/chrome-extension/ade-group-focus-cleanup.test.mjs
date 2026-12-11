@@ -334,3 +334,30 @@ test("sessionDisconnected cleans up non-deliverable agent tabs after grace and r
   assert.equal(state.tabs.has(aliveTab.id), true, "other session's tab must stay open");
   assert.equal(state.tabs.has(reconnectTab.id), true, "reconnected session cancels disconnect cleanup");
 });
+
+test("claimed user tabs outside ADE stay in the user's group across takeover, deliverable finalize, and disconnect", async () => {
+  const { backend, state } = await boot();
+  state.groups.set(88, { id: 88, windowId: 1, title: "Main", color: "grey", collapsed: false });
+  state.tabs.set(801, { id: 801, windowId: 1, groupId: 88, url: "https://mail.google.com/", active: true });
+  state.tabs.set(802, { id: 802, windowId: 1, groupId: -1, url: "https://docs.google.com/", active: false });
+
+  await backend.claimUserTab(call("cua-1", { tabId: 801 }));
+  assert.equal(state.tabs.get(801).groupId, 88, "claiming a user tab must keep it in Main");
+
+  await backend.claimUserTab(call("cua-2", { tabId: 801, takeOver: "cua-1" }));
+  assert.equal(state.tabs.get(801).groupId, 88, "taking over a user tab must never ungroup it from Main");
+
+  await backend.finalizeTabs(call("cua-2", { keep: [{ tabId: 801, status: "deliverable" }] }));
+  assert.equal(state.tabs.has(801), true, "user tab must never close on finalize");
+  assert.equal(state.tabs.get(801).groupId, 88, "deliverable finalize on a user tab must keep it in Main, not move to ADE");
+
+  await backend.claimUserTab(call("cua-3", { tabId: 801 }));
+  await backend.claimUserTab(call("cua-3", { tabId: 802 }));
+  const agentTab = await backend.createTab(call("cua-3", { url: "https://agent.test/" }));
+  await backend.sessionDisconnected({ session_id: "cua-3", graceMs: 0 });
+  assert.equal(state.tabs.has(agentTab.id), false, "agent tab closes on disconnect");
+  assert.equal(state.tabs.has(801), true, "user tab in Main survives disconnect");
+  assert.equal(state.tabs.get(801).groupId, 88, "user tab stays in Main after disconnect");
+  assert.equal(state.tabs.has(802), true, "ungrouped user tab survives disconnect");
+  assert.equal(state.tabs.get(802).groupId, -1, "ungrouped user tab stays ungrouped after disconnect");
+});

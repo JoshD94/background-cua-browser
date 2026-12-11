@@ -834,7 +834,10 @@ class BrowserBackend {
       await editTabs(() => this.ensureSessionGroup(session.sessionId, tab.id, origin));
     } else {
       if (grouped && owner && chrome.tabs.ungroup) {
-        await editTabs(() => chrome.tabs.ungroup(tabId)).catch(() => {});
+        const group = await chrome.tabGroups?.get(tab.groupId).catch(() => null);
+        if (group && isManagedGroupTitle(group.title)) {
+          await editTabs(() => chrome.tabs.ungroup(tabId)).catch(() => {});
+        }
       }
       await this.claimWithoutGroup(session.sessionId, tabId);
     }
@@ -889,7 +892,11 @@ class BrowserBackend {
         continue;
       }
       if (keptStatus === "deliverable") {
-        deliverableTabs.push(tab.id);
+        if (sessionState.tabOrigins[String(tab.id)] === "agent") {
+          deliverableTabs.push(tab.id);
+        } else {
+          userTabsToRelease.push(tab.id);
+        }
         continue;
       }
       if (sessionState.tabOrigins[String(tab.id)] === "agent") {
@@ -910,8 +917,15 @@ class BrowserBackend {
     const claimed = new Set(sessionState.claimedTabs);
     const agentOwned = new Set(sessionState.agentTabs);
     if (chrome.tabs.ungroup) {
-      const grouped = userTabsToRelease.filter((tabId) => !claimed.has(tabId));
-      await Promise.allSettled(grouped.map((tabId) => editTabs(() => chrome.tabs.ungroup(tabId))));
+      const candidates = userTabsToRelease.filter((tabId) => !claimed.has(tabId));
+      for (const tabId of candidates) {
+        const tab = tabs.find((t) => t.id === tabId);
+        if (!tab || typeof tab.groupId !== "number" || tab.groupId === -1) continue;
+        const group = await chrome.tabGroups?.get(tab.groupId).catch(() => null);
+        if (group && isManagedGroupTitle(group.title)) {
+          await editTabs(() => chrome.tabs.ungroup(tabId)).catch(() => {});
+        }
+      }
     }
     if (deliverableTabs.length > 0) {
       await this.moveToDeliverables(deliverableTabs);
